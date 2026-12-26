@@ -71,4 +71,6 @@ The in-game credit line lists vinish.dev, Wikimedia Commons and Poly Haven.
 |---|---|---|---|
 | `pine_tree_01` — twig diffuse + alpha (1K) | [Poly Haven](https://polyhaven.com/a/pine_tree_01) | **CC0** | the photographed pine shoot is extracted (diffuse × alpha → RGBA) into `world/tex/tree_pine.png` and used as an alpha-tested vegetation sprite for the ~3 000 trees; `bark_diff` is shipped as `tree_bark.jpg` |
 
+The in-car driver (`Driver.java`) is **generated geometry written for this project** — no third-party mesh, texture or animation data is used for it.
+
 Nothing else was added in 2.1: the 2K road/ground/rock maps are re-exports of the same CC0 Poly Haven assets already listed above, at a higher resolution.

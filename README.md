@@ -22,6 +22,7 @@ Everything below was reported after testing 2.0 on a real device, and every item
 | **"curtain wall" next to the road** | corridor grading only touched nodes within 29 m of the centre line, but blended over up to 420 m — outside 29 m the real terrain was kept, so a vertical step up to tens of metres appeared right beside the asphalt | corridor re-baked with an exact distance transform (`scipy.ndimage.distance_transform_edt`) over the whole grid: the road height field is propagated everywhere and the cut & fill now blends over 26–260 m with a continuous side slope — **no wall anywhere** |
 | **Grass not "2K"** | textures were downscaled to 1024 | road/ground/rock albedo **and** normal maps regenerated at **2048²** (roughness 1024²), ground albedo now sampled at three different scales + macro variation to kill the visible tiling |
 | **No trees, empty valley** | there was no vegetation at all | **Poly Haven `pine_tree_01`** (CC0) — the real photographed pine twig (albedo + alpha) is used as a vegetation sprite, scattered by forest-density noise over the real DEM (near field 16 m grid to ±860 m, far field 44 m grid to ±1750 m), kept off the asphalt and off cliffs, drawn with alpha-test in one static VBO |
+| **No driver in the car** | the game had empty seats | new `Driver.java`: a fully articulated, procedurally generated human (torso, shoulders, neck, head with hair, arms, hands, thighs, shins, shoes — capsules and spheres, ~2 900 triangles, zero external assets). Its skeleton is driven by the **live physics**: both hands grip the rim of the car's **real modelled steering wheel** and rotate with it (6:1 visual ratio, same axis as the wheel geometry), the right hand leaves the wheel for the gear lever on every gear change, feet press the throttle/brake pedals with the real `throttle`/`brake` values, the torso leans with lateral/longitudinal g and the head turns with steering. In cockpit view the head and torso of the player are skipped so you see the cabin, the wheel and your own hands and legs. |
 | **No cockpit / no free look** | camera had only chase / hood / cinematic | 4 cameras (**chase, cockpit, hood, cinematic**); the cockpit camera sits at each car's real driver-eye position (derived from the `Steering_Wheel` node in the GLB), so the modelled interior, dashboard and wheel are what you see; **free look** by dragging the middle of the screen in every view (yaw ±137°, pitch −31°…+49°), smoothed and auto-recentred on release |
 
 ## What's new in 2.0 — real map + real sound
@@ -50,6 +51,7 @@ Everything below was reported after testing 2.0 on a real device, and every item
 | | |
 |---|---|
 | **Physics** | 4-wheel model at a fixed **300 Hz** (9 000 Hz tyre sub-steps): longitudinal/lateral slip, friction circle, load transfer, limited-slip diff, tyre relaxation length, implicit (backward-Euler) wheel solve, per-wheel ABS / TCS / ESP |
+| **Driver** | procedural articulated driver, ~2 900 triangles, animated from live physics (wheel, gear lever, pedals, body lean) |
 | **Cars** | 3 real **glTF 2.0** models, ~110k triangles each, 59–60 PBR materials, 17–19 textures, full interiors, separate wheel nodes |
 | **Track** | 4.55 km circuit, 2274 samples every 2 m, **real road profile** from the DEM (max grade 9.3 %, mean 4.8 %), cut-and-fill corridor, kerbs, barriers, start gantry |
 | **AI** | 5 opponents: curvature-based speed planning, overtaking, recovery — 114–119 s laps, 0 s off-asphalt |
@@ -102,13 +104,14 @@ glTF loader ............... 112,208 / 109,811 / 108,814 triangles, 17/17 and 19/
 terrain ................... 1,949,096 triangles rendered (near 1.62 M + far 0.32 M + road)
 step cost ................. 0.175 ms per 6-car step (was 0.291 ms in 2.0, −40 %)
 New 2.1: vegetation ....... ~3 000 pine sprites in one VBO, 18 k triangles, zero per-frame cost
+Driver .................... 2 872 triangles, 0 non-finite values (DriverTest)
 APK ....................... 13 MB, signed with v2+v3, assets: 12 MB cars + 5 MB world + 1.3 MB audio
 ```
 
 **Honest limitations**
 
 * The game has never been executed on a physical phone here (the build sandbox has no `/dev/kvm`), so frame rate on a real device is unmeasured. 2.1 cut the CPU cost of the simulation by 40 % and culls terrain chunks against the real view frustum, so the 60 fps target should now be reachable on a mid-range phone, but it is still not measured here.
-* The animated driver (hands on the wheel, feet on the pedals) is **not** in 2.1: it needs a rigged humanoid character plus a skeleton animation pass, and no CC0 photoreal rigged driver could be sourced inside this build (Sketchfab downloads are authenticated and cannot be automated from here). Cockpit view shows the real modelled interior of each car today; the driver body is the next item. `android:largeHeap` is enabled because the GLB cars are loaded through a hand-written parser.
+* The driver in 2.1 is a **procedurally generated** articulated mannequin with correct anatomy proportions and real animation, not a scanned/rigged human mesh: Sketchfab downloads need an authenticated account, so no photoreal skinned character could be pulled in here. It reads correctly in the cockpit (hands on the rim, feet on the pedals) and from outside, but it is a clean shaded mannequin rather than a face-scanned human. `android:largeHeap` is enabled because the GLB cars are loaded through a hand-written parser.
 * Engine sound is *real recordings resampled*, not a per-cylinder simulation: pitch follows RPM continuously and the load layer cross-fades with throttle, but it is not acoustically identical to each car model.
 * Terrain triangles: the source DEM is ≈3.3 m/px; the near mesh uses 2.1 m nodes, so part of the extra density is interpolation smoothness, while the visual detail comes from the CC0 normal maps.
 * Road corridor grading is synthetic (real roads use switchbacks and viaducts); the *ground* is real, the *alignment* is a game design.
@@ -189,6 +192,7 @@ Code: **MIT** (see `LICENSE`). 3D models: **CC BY 4.0** by [vinish.dev](https://
 * **«الستارة» بجانب الطريق**: كان تسوية الممر تتوقف عند 29 م بينما الدمج يمتد مئات الأمتار فتظهر حافة عمودية — أُعيد خبز التضاريس بتحويل مسافة دقيق فأصبح الانحدار متدرجاً بلا أي جدار.
 * **نسخ 2K حقيقية**: الأسفلت والعشب والصخر (ألبيدو + normal) بدقة 2048²، والعشب يُقرأ بثلاثة مقاييس لتفكيك التكرار.
 * **أشجار حقيقية**: صور صنوبر مصوّرة من Poly Haven (CC0) موزّعة على التضاريس الحقيقية (~3000 شجرة) بعيداً عن الأسفلت والمنحدرات الصخرية.
+* **سائق حقيقي متحرّك**: مجسّم بشري كامل مبني رياضياً (جذع، أكتاف، رقبة، رأس، أذرع، أيدي، أفخاذ، سيقان، حذاء — ~2900 مثلث بلا أي ملف خارجي) تحرّكه الفيزياء الحيّة: اليدان تمسكان بحافة **المقود الحقيقي في مجسم السيارة** وتدوران معه، واليد اليمنى تنتقل إلى ناقل الحركة عند كل تبديل، والقدمان تضغطان دواسة الوقود والفرامل بحسب قيم اللاعب، والجذع يميل مع التسارع والرأس يلتفت مع التوجيه. وفي كاميرا الكابينة يُخفى رأس اللاعب وجذعه فترى المقصورة والمقود ويديك ورجليك.
 * **كاميرا الكابينة**: أربع كاميرات (خارجية، كابينة، غطاء المحرك، سينمائية)، وموضع عين السائق مأخوذ من موضع عجلة القيادة في مجسم كل سيارة، مع **نظر حرّ** بالسحب في وسط الشاشة في كل الكاميرات.
 
 **الجديد في 2.0:**

@@ -534,6 +534,8 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, skidCapQuads * 6 * 9 * 4, skidBuf,
                 GLES30.GL_DYNAMIC_DRAW);
         GLES30.glGenBuffers(1, b, 0); dynVbo = b[0];
+        GLES30.glGenBuffers(1, b, 0); drvVbo = b[0];
+        drvBuf = ByteBuffer.allocateDirect(240000 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
         GLES30.glGenBuffers(1, b, 0); softVbo = b[0];
         softBuf = ByteBuffer.allocateDirect(softCapVerts * 9 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
         if (assets != null) buildVegetation();
@@ -1154,6 +1156,49 @@ public class Renderer implements GLSurfaceView.Renderer {
         flushSoft(true);
     }
 
+    /** يرسم السائق المجسّم داخل كل سيارة قريبة (يدان على المقود، قدمان على الدواسات). */
+    void drawDrivers() {
+        if (drvVbo == 0 || game.player == null) return;
+        GLES30.glUseProgram(progMain);
+        GLES30.glUniformMatrix4fv(uProj, 1, false, proj, 0);
+        GLES30.glUniformMatrix4fv(uView, 1, false, view, 0);
+        GLES30.glUniform3f(uSun, SUN[0], SUN[1], SUN[2]);
+        GLES30.glUniform3f(uCam, game.cam[0], game.cam[1], game.cam[2]);
+        GLES30.glUniform3f(uFogC, FOG[0], FOG[1], FOG[2]);
+        GLES30.glUniform1f(uFogD, FOGDENS);
+        GLES30.glUniform1f(uUnlit, 0f);
+        GLES30.glUniform1f(uSpec, 0.25f);
+        for (Core.Car c : game.cars) {
+            if (!nearCamera(c, 32f)) continue;
+            int ci = specIndex(c);
+            Driver d = drivers[ci];
+            if (d == null) {
+                d = new Driver();
+                Gltf.Node nd = (gpu[ci] != null) ? gpu[ci].m.node("Steering_Wheel") : null;
+                if (nd != null) d.setWheel(nd.t[0], nd.t[1], nd.t[2]);
+                d.fitShifter();
+                drivers[ci] = d;
+            }
+            boolean hideHead = c.isPlayer && game.camMode == 1;
+            float roll = Core.clamp(-c.ay * 0.006f, -0.09f, 0.09f);
+            float pitch2 = Core.clamp(c.ax * 0.005f, -0.07f, 0.07f);
+            bodyMatrix(model, c, roll, pitch2);
+            drvMb.n = 0;
+            d.build(drvMb, c, hideHead);
+            if (drvMb.n == 0) continue;
+            GLES30.glUniformMatrix4fv(uModel, 1, false, model, 0);
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, drvVbo);
+            drvBuf.clear();
+            int cnt = Math.min(drvMb.n, drvBuf.capacity());
+            drvBuf.put(drvMb.data, 0, cnt);
+            drvBuf.position(0);
+            GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, cnt * 4, drvBuf, GLES30.GL_DYNAMIC_DRAW);
+            bindMesh(drvVbo);
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, cnt / 9);
+        }
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0);
+    }
+
     /** دخان الإطارات — يُستدعى بعد السيارات. */
     void drawSmoke() {
         if (progSoft == 0 || game.player == null || game.smokeN == 0) return;
@@ -1200,6 +1245,12 @@ public class Renderer implements GLSurfaceView.Renderer {
 
     /* ================= الشجر (Poly Haven) ================= */
     int texVeg = 0;
+
+    /* ================= السائق المتحرّك ================= */
+    final Driver[] drivers = new Driver[3];
+    final MeshBuilder drvMb = new MeshBuilder();
+    int drvVbo = 0;
+    java.nio.FloatBuffer drvBuf;
 
     static float hash2(int x, int z) {
         int h = x * 374761393 + z * 668265263;
@@ -1391,6 +1442,7 @@ public class Renderer implements GLSurfaceView.Renderer {
                 GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, carWheelCount[ci]);
             }
         }
+        drawDrivers();
         drawSmoke();
     }
 
@@ -1514,6 +1566,25 @@ public class Renderer implements GLSurfaceView.Renderer {
         normalMat3(bodyM, nm);
         GLES30.glUniformMatrix3fv(cuNrm, 1, false, nm, 0);
         drawRange(g, 0, m.meshes[0].prims.length, order);
+
+        // ---- المقود الحقيقي في المجسم يدور مع التوجيه (نفس اتجاه عجلة القيادة)
+        Gltf.Node sw = m.node("Steering_Wheel");
+        if (sw != null && sw.mesh > 0) {
+            float[] wm = new float[16];
+            Matrix.setIdentityM(wm, 0);
+            Matrix.translateM(wm, 0, sw.t[0], sw.t[1], sw.t[2]);
+            float ang = (float) -Math.toDegrees(c.steerAngle * Driver.RATIO);
+            float ax = 0f, ay = -(float) Math.sin(Driver.TILT), az = (float) Math.cos(Driver.TILT);
+            Matrix.rotateM(wm, 0, ang, ax, ay, az);
+            float[] full = new float[16];
+            Matrix.multiplyMM(full, 0, bodyM, 0, wm, 0);
+            GLES30.glUniformMatrix4fv(cuModel, 1, false, full, 0);
+            normalMat3(full, nm);
+            GLES30.glUniformMatrix3fv(cuNrm, 1, false, nm, 0);
+            int b0 = 0;
+            for (int mi = 0; mi < sw.mesh; mi++) b0 += m.meshes[mi].prims.length;
+            drawRange(g, b0, m.meshes[sw.mesh].prims.length, order);
+        }
 
         String[] wn = {"Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR"};
         for (int w = 0; w < 4; w++) {

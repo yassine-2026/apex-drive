@@ -253,9 +253,9 @@ final class Core {
 
         static {
             // مواضع عيون السائقين الحقيقية (مشتقة من موضع عجلة القيادة في كل مجسم glTF)
-            CARS[0].eye = new float[]{0.36f, 1.24f, -0.32f};   // هاتش
-            CARS[1].eye = new float[]{0.34f, 1.15f, -0.42f};   // كوبيه
-            CARS[2].eye = new float[]{0.35f, 1.06f, -0.22f};   // سوبركار (منخفضة)
+            CARS[0].eye = new float[]{0.36f, 1.20f, -0.34f};   // هاتش
+            CARS[1].eye = new float[]{0.34f, 1.12f, -0.44f};   // كوبيه
+            CARS[2].eye = new float[]{0.35f, 1.02f, -0.20f};   // سوبركار (منخفضة)
         }
     }
 
