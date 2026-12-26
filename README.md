@@ -8,6 +8,34 @@ A complete racing game for Android written **from scratch**: Java + **OpenGL ES 
 
 ---
 
+## What's new in 2.3 — AAA golden-hour coastal desert (Forza-style)
+
+A complete rewrite of the rendering path: **materials, lighting, sky, water, shadows, post-processing and HUD**. Nothing in the frame is a placeholder texture, and every shader was compiled and linked in a real GL driver before shipping.
+
+### Pipeline
+| Area | What changed |
+|---|---|
+| **Render path** | the scene now renders into an **HDR framebuffer** (`RGBA16F` + depth24, `RGBA8` fallback) and goes through a post chain: bright-pass (`threshold 0.85`) → separable 2-pass blur at ¼ res → composite with **ACES filmic tonemap**, exposure 1.05, bloom 0.62, saturation 1.10, warm grade, vignette, film grain, **radial speed blur**, **sun-screen lens flare ghosts**, gamma |
+| **Lighting** | low golden-hour sun (`az 96°, el 10°`), amber sun colour `(3.10, 2.05, 1.10)`, cool sky fill `(0.150, 0.185, 0.260)`, warm haze `(0.88, 0.62, 0.40)` at density `0.00042`, per-pixel **rim light** on the cars, and a long-shadow bake for the terrain (horizon ray-march from the real sun vector, `τ = 310` falloff) |
+| **Sky** | the CC0 HDRI was **re-projected in `tools/world_src/fix_sky.py`** so its sun sits exactly on the engine's sun vector (`u = 0.4832, v = 0.4445`), warmed for golden hour, given an analytic ocean band below the horizon (so water reflections are correct) and a **wrap-blended seam** at `u = 0/1`; the shader adds a real sun disc (`pow(s,2200)·26`, HDR → bloom), halo and horizon haze |
+| **Terrain** | `FS_TERR` rewritten: **triplanar** rock projection with per-axis blending, cotangent-frame normal mapping, sand ↔ dry ground ↔ rock mix by slope + altitude, **wet sand** darkening and a beach band at the waterline, distance-faded normal strength |
+| **Water** | new `VS_WATER/FS_WATER`: 3 analytic wave trains + noise normals, Fresnel, sky reflection through the equirect HDRI, **golden sun glitter** (`pow(...,820)·7`), depth-tinted shallow/deep colour, shoreline **foam** driven by a 512² `R8` shore heightmap |
+| **Cars** | `FS_CAR` rewritten as **GGX + Fresnel** with an environment term sampled from the sky, an extra **clearcoat** layer for paint and glass, per-material overrides by GLB material name (paint / carbon / glass / lamp), player car gets metallic orange paint, LED lamps are emissive, and a **four-layer long soft shadow** replaces the old double ellipse |
+| **Road** | weathered 2048² asphalt (albedo/normal/rough) with micro-grain, cracks, tyre marks, weathered yellow centre line and white edge lines; **weathered rusty steel W-beam guardrails** with wood/metal posts (per-segment rust and dirt variation) |
+| **Vegetation** | desert set: **saguaro cactus, agave, dry bush, grass** baked into one 512×1024 sprite atlas (mip-mapped, alpha-tested), placed by desert-density noise off the asphalt and off cliffs |
+| **Effects** | dust plumes from the rear tyres proportional to speed and drift (warm sand tint), grey tyre smoke, camera shake at speed, **FOV expansion with speed** (64° → 79°), low chase camera 1.1 m off the ground just behind the rear bumper |
+| **HUD** | rebuilt to a clean/minimal layout: translucent **circular minimap** bottom-left above the wheel (road curve, coloured car icons), minimal speedometer bottom-right with **large crisp white digits**, gear box, **curved RPM arc that turns red at the redline**, white `POSITION` / `LAP` counters top-right, contextual **floating drift-score popup** top-centre, and the three round buttons moved to the top-left so nothing overlaps |
+| **Track** | rebuilt for the coastal world: `r(θ) = 540 + 128·sin3θ + 58·sin(5θ+1.15) + 30·cos(2θ−0.4) + 16·sin(9θ+2.1)`, **z mirrored** so the ocean is always on the right and the red cliffs on the left (verified numerically against the baked heightmap: 100/131 samples have water on the right, 0 on the left) |
+
+### Verification (what was actually run)
+* every one of the **20 shaders** compiled and all **11 programs** linked in a real GL ES 3.0 context (Chromium + SwiftShader); `ALL OK`
+* `PhysicsTest`, `LogicTest`, `ProfileTest`, `DriverTest`, `ReverseTest` → **PASS**; track profile 2015 nodes, 4.03 km, road height 3.9–14.4 m, max grade 1.9 %
+* offscreen WebGL2 render of the real shaders + real textures (`tools/preview_web/`, image below) used to check exposure, bloom, water, cliffs and the sky seam
+
+![preview](docs/preview_3d.png)
+
+> **Not measured on a phone.** The sandbox has no `/dev/kvm`, so frame rate on a real device is still unmeasured — do not treat any number here as a phone benchmark.
+
 ## What's new in 2.2 — the second phone-test round
 
 Reported after testing 2.1 on the phone, plus defects found while fixing them.

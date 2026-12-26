@@ -258,8 +258,8 @@ def sun_shadow(grid, step, sun):
         occl = (grid[row2, col2] - grid) > h
         if occl.any():
             # ظل ناعم: كلما كان الحاجز أبعد كان الظل أضعف (نصف ظل)
-            shadow = np.maximum(shadow, np.where(occl, np.exp(-k / 140.0), 0.0))
-    return np.clip(1.0 - shadow * 1.35, 0.22, 1.0)
+            shadow = np.maximum(shadow, np.where(occl, np.exp(-k / 310.0), 0.0))
+    return np.clip(1.0 - shadow * 1.55, 0.18, 1.0)
 
 
 def sky_occlusion(grid, step):

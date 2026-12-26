@@ -43,6 +43,11 @@ public class Game {
     float fov = 62f, camFov = 62f;
 
     // دخان
+    float lastDt = 0.016f;
+    float lastT = 0f;               // زمن اللعبة الكلي (اهتزاز الكاميرا/الأمواج)
+    float speedBlur = 0f;            // 0..1 شدة ضباب الحركة بحسب السرعة
+    float driftScore = 0f, driftMult = 1f, driftTimer = 0f, driftShown = 0f;
+    float scoreTotal = 0f;
     final float[][] smoke = new float[160][9];
     int smokeN = 0;
     final float[][] skidLast = new float[14][2];
@@ -230,7 +235,31 @@ public class Game {
 
     /* ---------------- مرئيات ---------------- */
     void updateVisuals(float dt) {
+        lastDt = dt; lastT += dt;
         if (player == null) return;
+        // ===== نقاط الدريفت (تظهر في منتصف الشاشة) =====
+        {
+            Core.Car c = player;
+            float slip = Math.abs(c.slipAngleW[2]) + Math.abs(c.slipAngleW[3]);
+            boolean drifting = c.speed() > 11f && (slip > 0.22f || Math.abs(c.v) > 2.6f)
+                    && Math.abs(c.off) < track.half + 1.2f;
+            if (drifting) {
+                driftTimer += dt;
+                driftMult = Math.min(5.0f, 1.0f + driftTimer * 0.55f);
+                driftScore += dt * 260f * driftMult * Math.min(c.speed() / 22f, 1.6f);
+                driftShown = 1f;
+            } else {
+                if (driftTimer > 0.15f) {
+                    scoreTotal += driftScore;
+                    if (driftScore > 60f) driftShown = 1f;   // يبقى معروضاً لحظة
+                    driftScore = 0f; driftMult = 1f;
+                }
+                driftTimer = 0f;
+                driftShown = Math.max(0f, driftShown - dt * 0.8f);
+            }
+        }
+        // شدة ضباب الحركة تتزايد مع السرعة
+        speedBlur = Core.clamp((player.speed() - 26f) / 62f, 0f, 1f) * 0.030f;
         // فرق التوقيت حسب الموضع
         if (phase == PH_RACE && player.lap < laps) {
             float prog = player.lapDist;
@@ -284,18 +313,28 @@ public class Game {
             tz = player.z;
             fov = 58f;
         } else {
-            // ===== مطاردة خارجية قابلة للدوران بالكامل
-            float back = 7.2f + Math.min(1f, spd / 60f) * 2.1f;
-            float el = 0.185f + Math.min(1f, spd / 90f) * 0.04f - lookPitchSm;
-            el = Core.clamp(el, -0.35f, 1.15f);
+            // ===== مطاردة منخفضة خلف المصد الخلفي (أسلوب Forza)
+            float back = 5.35f + Math.min(1f, spd / 62f) * 1.25f;
+            float el = 0.108f + Math.min(1f, spd / 95f) * 0.022f - lookPitchSm * 0.85f;
+            el = Core.clamp(el, -0.30f, 1.05f);
             float r = back / Math.max(0.35f, (float) Math.cos(el));
-            dx = player.x - fxS * r * (float) Math.cos(el);
-            dz = player.z - fzS * r * (float) Math.cos(el);
-            dy = player.y + 0.55f + r * (float) Math.sin(el);
-            tx = player.x + fxS * 6f;
-            ty = player.y + 1.15f;
-            tz = player.z + fzS * 6f;
-            fov = 63f + Math.min(1f, spd / 70f) * 10f;
+            // انزياح جانبي بسيط مع الانزلاق لإبراز الانحناء
+            float side = Core.clamp(player.slipAngleW[2] * 0.55f, -0.9f, 0.9f);
+            float rx2 = fzS, rz2 = -fxS;
+            dx = player.x - fxS * r * (float) Math.cos(el) + rx2 * side;
+            dz = player.z - fzS * r * (float) Math.cos(el) + rz2 * side;
+            dy = player.y + 0.50f + r * (float) Math.sin(el);
+            tx = player.x + fxS * 7.5f;
+            ty = player.y + 1.05f;
+            tz = player.z + fzS * 7.5f;
+            // توسّع مجال الرؤية مع السرعة
+            fov = 64f + Math.min(1f, spd / 68f) * 13f + Math.min(1f, spd / 40f) * 2f;
+            // اهتزاز خفيف عند السرعات العالية
+            float shk = Math.min(1f, Math.max(0f, (spd - 40f) / 55f)) * 0.035f;
+            if (shk > 0f) {
+                dx += (float) Math.sin(lastT * 37.1f) * shk;
+                dy += (float) Math.sin(lastT * 51.7f) * shk * 0.7f;
+            }
         }
         // تعويض تأخر الكاميرا بالسرعة (ثبات بصري عند التسارع)
         if (camMode != 3) {
@@ -351,6 +390,32 @@ public class Game {
             } else {
                 int key = ci * 2;
                 if (key < skidLast.length) { skidLast[key] = null; if (key + 1 < skidLast.length) skidLast[key + 1] = null; }
+            }
+            // ---- غبار مستمر يتصاعد من الإطارات الخلفية (رمل / حصى)
+            float cspd = c.speed();
+            float offD = Math.abs(c.off) - track.half;
+            boolean dusty = offD > 0.2f || Math.abs(c.v) > 1.8f;
+            if (cspd > 6f && dusty) {
+                float amount = (Math.abs(c.v) > 1.8f ? 1.0f : 0.55f) * (offD > 0.2f ? 1.25f : 0.8f);
+                float chance = Math.min(0.95f, (cspd / 40f) * amount + 0.15f);
+                float L2 = c.spec.wheelbase, b2 = L2 * 0.53f, tw2 = c.spec.tw;
+                float sh2 = (float) Math.sin(c.h), ch2 = (float) Math.cos(c.h);
+                int n = (chance > 0.7f) ? 2 : 1;
+                for (int q = 0; q < n; q++) {
+                    if (smokeN >= smoke.length || Math.random() > chance) break;
+                    float[] s2 = smoke[smokeN++];
+                    float lx = ((q == 0 ? -1f : 1f) * tw2 / 2f) + (float) (Math.random() - 0.5) * 0.35f;
+                    s2[0] = c.x - lx * ch2 - b2 * sh2 + (float) (Math.random() - 0.5) * 0.3f;
+                    s2[1] = c.y + 0.14f;
+                    s2[2] = c.z + lx * sh2 - b2 * ch2 + (float) (Math.random() - 0.5) * 0.3f;
+                    s2[3] = -sh2 * (1.2f + cspd * 0.05f) + (float) (Math.random() - 0.5) * 1.1f;
+                    s2[4] = 0.55f + (float) Math.random() * 0.85f;
+                    s2[5] = 0f;
+                    s2[6] = 0.42f + (float) Math.random() * 0.55f + cspd * 0.004f;
+                    s2[7] = offD > 0.2f ? 0.40f + (float) Math.random() * 0.14f
+                            : 0.46f + (float) Math.random() * 0.12f;
+                    s2[8] = 1.5f + (float) Math.random() * 1.3f;
+                }
             }
         }
         // تحديث جزيئات الدخان

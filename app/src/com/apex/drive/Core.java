@@ -50,11 +50,12 @@ final class Core {
             final int RAW = 2400;
             float[] rx = new float[RAW], rz = new float[RAW], rd = new float[RAW];
             for (int i = 0; i < RAW; i++) {
+                // 3.0: حلبة ساحلية — انعكاس z حتى تكون البحر على يمين السائق
                 double th = TAU * i / RAW;
-                double r = 615 + 138 * Math.sin(3 * th) + 66 * Math.sin(5 * th + 1.15)
-                        + 34 * Math.cos(2 * th - 0.4) + 18 * Math.sin(9 * th + 2.1);
+                double r = 540 + 128 * Math.sin(3 * th) + 58 * Math.sin(5 * th + 1.15)
+                        + 30 * Math.cos(2 * th - 0.4) + 16 * Math.sin(9 * th + 2.1);
                 rx[i] = (float) (Math.cos(th) * r);
-                rz[i] = (float) (Math.sin(th) * r);
+                rz[i] = (float) (-Math.sin(th) * r);
             }
             float total = 0;
             for (int i = 0; i < RAW; i++) {

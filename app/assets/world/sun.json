@@ -1,10 +1,26 @@
 {
-  "sunX": 0.4374132707235039,
-  "sunY": 0.6704215603801731,
-  "sunZ": -0.5993367684135362,
-  "elevDeg": 42.099609375,
-  "azimDeg": 36.123046875,
+  "sunX": 0.9794128730990714,
+  "sunY": 0.17364817766693033,
+  "sunZ": 0.10294044103643701,
+  "elevDeg": 10.0,
+  "azimDeg": 96.0,
+  "color": [
+    1.0,
+    0.7,
+    0.42
+  ],
+  "intensity": 3.4,
+  "skyColor": [
+    0.47,
+    0.55,
+    0.72
+  ],
+  "haze": [
+    0.86,
+    0.63,
+    0.44
+  ],
   "width": 2048,
   "height": 1024,
-  "source": "Poly Haven \u2014 alps_field (CC0)"
+  "source": "Poly Haven \u2014 kloppenheim_06_puresky (CC0) + \u062a\u062f\u0631\u064a\u062c \u063a\u0631\u0648\u0628"
 }

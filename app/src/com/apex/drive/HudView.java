@@ -86,7 +86,7 @@ public class HudView extends View {
         boolean land = W > H;
 
         /* ---- أدوات التحكم داخل السباق ---- */
-        padR = Math.min(H * 0.215f, 148 * dp);
+        padR = Math.min(H * 0.195f, 138 * dp);
         padX = pad + padR * 1.02f;
         padY = H - pad - padR * 1.02f;
 
@@ -96,11 +96,11 @@ public class HudView extends View {
         float hbR = Math.min(pedW * 0.42f, 42 * dp);
         rHand.set(rBrk.left - 18 * dp - hbR * 2, H - pad - pedH * 0.5f - hbR, rBrk.left - 18 * dp, H - pad - pedH * 0.5f + hbR);
 
-        // لوحة السرعة فوق الدواسات
-        speedW = Math.min(W * 0.26f, 230 * dp);
-        speedH = Math.min(H * 0.20f, 92 * dp);
+        // منطقة عدّاد السرعة: فوق الدواسات مباشرة (لا تراكب)
+        speedW = Math.min(W * 0.30f, 250 * dp);
+        speedH = Math.min(H * 0.21f, 104 * dp);
         speedX = rGas.right - speedW;
-        speedY = rGas.top - 14 * dp - speedH;
+        speedY = rGas.top - 10 * dp - speedH;
 
         // منطقة النظر الحرّ: وسط الشاشة بين العجلة والدواسات
         rLook.set(padX + padR * 1.15f, H * 0.16f, rHand.left - 12 * dp, H - pad);
@@ -174,11 +174,11 @@ public class HudView extends View {
             btnStart.set(leftX, H - pad - 52 * dp, leftX + leftW, H - pad);
         }
 
-        /* أزرار أعلى الشاشة — صف أفقي في الزاوية اليمنى */
-        float b = Math.min(H * 0.085f, 46 * dp);
-        btnSound.set(W - pad - b, pad * 0.7f, W - pad, pad * 0.7f + b);
-        btnCam.set(btnSound.left - 10 * dp - b, pad * 0.7f, btnSound.left - 10 * dp, pad * 0.7f + b);
-        btnPause.set(btnCam.left - 10 * dp - b, pad * 0.7f, btnCam.left - 10 * dp, pad * 0.7f + b);
+        /* أزرار أعلى الشاشة — صف أفقي في الزاوية اليسرى (اليمين محجوز للموضع/اللفة) */
+        float b = Math.min(H * 0.082f, 44 * dp);
+        btnPause.set(pad + 2 * dp, pad * 0.7f, pad + 2 * dp + b, pad * 0.7f + b);
+        btnCam.set(btnPause.right + 10 * dp, pad * 0.7f, btnPause.right + 10 * dp + b, pad * 0.7f + b);
+        btnSound.set(btnCam.right + 10 * dp, pad * 0.7f, btnCam.right + 10 * dp + b, pad * 0.7f + b);
 
         float cw = Math.min(W * 0.34f, 300 * dp);
         btnResume.set(W / 2 - cw / 2, H * 0.44f, W / 2 + cw / 2, H * 0.44f + 56 * dp);
@@ -352,59 +352,112 @@ public class HudView extends View {
     void drawHud(Canvas c) {
         Core.Car pl = g.player;
         if (pl == null) return;
+        long nowMs = System.currentTimeMillis();
 
-        // ===== لوحة السرعة والترس (أسفل اليمين فوق الدواسات)
-        RectF sp = new RectF(speedX, speedY, speedX + speedW, speedY + speedH);
-        glass(c, sp, 16 * dp, 0xCC0C131C);
-        float fs = speedH * 0.52f;
-        text(c, "" + (int) pl.kmh(), sp.left + speedW * 0.60f, sp.top + speedH * 0.62f, fs, 0xFFFFFFFF, tfBlack, Paint.Align.RIGHT);
-        text(c, "كم/س", sp.left + speedW * 0.63f, sp.top + speedH * 0.60f, speedH * 0.20f, C_MUT, tfMed, Paint.Align.LEFT);
-        // ترس + دورات
-        float gr = speedH * 0.30f;
-        float gcx = sp.left + speedW * 0.83f, gcy = sp.top + speedH * 0.52f;
-        ps.setColor(0xCC0B1018); c.drawCircle(gcx, gcy, gr, ps);
-        float frac = Math.min(1f, pl.rpm / pl.spec.redline);
-        ps.setStyle(Paint.Style.STROKE); ps.setStrokeWidth(2.6f * dp);
-        ps.setColor(frac > 0.88f ? C_RED : C_GOLD);
-        c.drawArc(new RectF(gcx - gr, gcy - gr, gcx + gr, gcy + gr), 130, 280 * frac, false, ps);
+        // ================= أسفل اليمين: عدّاد سرعة بسيط وأنيق =================
+        float baseY = rGas.top - 14 * dp;                   // فوق الدواسة تماماً
+        float numSize = Math.min(H * 0.115f, 88 * dp);
+        float R0 = Math.min(H * 0.105f, 84 * dp);           // نصف قطر قوس الدورات
+        float cx = W - Math.min(W * 0.20f, 92 * dp);
+        pt.setTextSize(numSize); pt.setTypeface(tfBlack); pt.setTextAlign(Paint.Align.RIGHT);
+        pt.setColor(0xFFFFFFFF);
+        pt.setShadowLayer(6 * dp, 0, 2 * dp, 0xAA000000);
+        c.drawText("" + (int) pl.kmh(), W - Math.min(W * 0.055f, 26 * dp), baseY, pt);
+        pt.clearShadowLayer();
+        float numTop = baseY - numSize * 0.74f;
+        text(c, "KM/H", W - Math.min(W * 0.055f, 26 * dp), baseY + 13 * dp, 11 * dp, 0xCCFFFFFF, tfMed, Paint.Align.RIGHT);
+
+        // قوس الدورات: يتدرّج أبيض → ذهبي → أحمر عند الخط الأحمر
+        float frac = Core.clamp(pl.rpm / Math.max(1f, pl.spec.redline), 0f, 1f);
+        float redFrom = 0.86f;
+        RectF arc = new RectF(cx - R0, baseY - R0 * 1.30f - numSize * 0.30f,
+                cx + R0, baseY + R0 * 0.10f - numSize * 0.10f);
+        float a0 = 148f, sweep = 244f;
+        ps.setStyle(Paint.Style.STROKE);
+        ps.setStrokeCap(Paint.Cap.ROUND);
+        ps.setStrokeWidth(3.2f * dp);
+        ps.setColor(0x33FFFFFF);
+        c.drawArc(arc, a0, sweep, false, ps);
+        ps.setStrokeWidth(3.6f * dp);
+        // مقطع أبيض/ذهبي
+        float sweepMain = sweep * Math.min(frac, redFrom);
+        ps.setColor(0xFFF2F5FA);
+        if (sweepMain > 0.5f) c.drawArc(arc, a0, sweepMain, false, ps);
+        if (frac > redFrom) {
+            ps.setColor(0xFFFF3B2F);
+            ps.setShadowLayer(8 * dp, 0, 0, 0xCCFF2A1A);
+            c.drawArc(arc, a0 + sweep * redFrom, sweep * (Math.min(frac, 1f) - redFrom), false, ps);
+            ps.clearShadowLayer();
+        }
+        ps.setStrokeCap(Paint.Cap.BUTT);
         ps.setStyle(Paint.Style.FILL);
-        text(c, pl.inReverse ? "R" : ("" + pl.gear), gcx, gcy + gr * 0.42f, gr * 0.95f,
-                pl.inReverse ? 0xFFF2C33D : 0xFFFFFFFF, tfBlack, Paint.Align.CENTER);
-        // شريط دورات رفيع أعلى اللوحة
-        float bw2 = speedW * 0.80f, bx2 = sp.left + speedW * 0.10f, by2 = sp.top + speedH * 0.14f;
-        ps.setColor(0x44000000); c.drawRoundRect(bx2, by2, bx2 + bw2, by2 + 4 * dp, 2 * dp, 2 * dp, ps);
-        ps.setColor(frac > 0.88f ? C_RED : (frac > 0.65f ? C_GOLD : C_GREEN));
-        c.drawRoundRect(bx2, by2, bx2 + bw2 * frac, by2 + 4 * dp, 2 * dp, 2 * dp, ps);
 
-        // ===== أعلى اليمين: أزرار
+        // الترس: مربع صغير أنيق
+        float gbW = 26 * dp, gbH = 26 * dp;
+        float gbx = arc.left + R0 * 0.10f, gby = baseY - gbH;
+        boolean rev = pl.inReverse;
+        int gcol = rev ? 0xFFF5B942 : (frac > redFrom ? 0xFFFF3B2F : 0xFFFFFFFF);
+        r.set(gbx, gby, gbx + gbW, gby + gbH);
+        ps.setColor(0x22FFFFFF); c.drawRoundRect(r, 6 * dp, 6 * dp, ps);
+        text(c, rev ? "R" : ("" + pl.gear), gbx + gbW / 2,
+                gby + gbH * 0.72f, 17 * dp, gcol, tfBlack, Paint.Align.CENTER);
+        text(c, "GEAR", gbx + gbW / 2, gby - 5 * dp, 8.5f * dp, 0x99FFFFFF, tfMed, Paint.Align.CENTER);
+
+        // ================= أعلى اليمين: الموضع واللفة =================
+        float rx = W - Math.min(W * 0.045f, 22 * dp);
+        float ry = Math.max(18 * dp, H * 0.028f) + 14 * dp;
+        text(c, "POSITION", rx, ry, 10 * dp, 0xCCFFFFFF, tfMed, Paint.Align.RIGHT);
+        text(c, g.position() + " / " + g.cars.size(), rx, ry + 24 * dp, 22 * dp, 0xFFFFFFFF, tfBlack, Paint.Align.RIGHT);
+        text(c, "LAP", rx, ry + 54 * dp, 10 * dp, 0xCCFFFFFF, tfMed, Paint.Align.RIGHT);
+        text(c, Math.min(g.laps, Math.max(1, pl.lap + 1)) + " / " + g.laps, rx, ry + 78 * dp,
+                22 * dp, 0xFFFFFFFF, tfBlack, Paint.Align.RIGHT);
+
+        // أزرار صغيرة شفافة أعلى اليسار (إيقاف/كاميرا/صوت)
         roundBtn(c, btnPause, "❚❚");
         roundBtn(c, btnCam, camName());
         roundBtn(c, btnSound, g.muted ? "🔇" : "🔊");
 
-        // ===== أعلى اليمين تحت الأزرار: الموضع/اللفة
-        float py = btnPause.bottom + 8 * dp;
-        RectF info = new RectF(W - 20 * dp - 148 * dp, py, W - 20 * dp, py + 50 * dp);
-        glass(c, info, 10 * dp, 0x99101824);
-        text(c, "الموضع " + g.position() + "/" + g.cars.size(), info.left + 10 * dp, info.top + 20 * dp, 13 * dp, C_TXT, tfNum, Paint.Align.LEFT);
-        text(c, "اللفة " + Math.min(g.laps, Math.max(1, pl.lap + 1)) + "/" + g.laps, info.left + 10 * dp, info.top + 39 * dp, 13 * dp, C_GOLD, tfNum, Paint.Align.LEFT);
-
-        // ===== أعلى اليسار: الأزمنة + الخريطة
-        RectF tm = new RectF(20 * dp, 16 * dp, 20 * dp + 176 * dp, 16 * dp + 54 * dp);
-        glass(c, tm, 10 * dp, 0x99101824);
-        text(c, fmt(g.raceTime - g.lapStart), tm.left + 10 * dp, tm.top + 25 * dp, 19 * dp, C_TXT, tfNum, Paint.Align.LEFT);
-        text(c, "أفضل " + (g.bestLap > 0 ? fmt(g.bestLap) : "--:--.---"), tm.left + 10 * dp, tm.top + 44 * dp, 11 * dp, 0xFF9FE0B8, tfNum, Paint.Align.LEFT);
+        // ================= أعلى اليسار: الزمن (شريط رقيق فقط) =================
+        float tX = Math.min(W * 0.045f, 22 * dp) + 2 * dp;
+        float tY = btnSound.bottom + 18 * dp;
+        text(c, fmt(g.raceTime - g.lapStart), tX, tY + 14 * dp, 17 * dp, 0xFFFFFFFF, tfNum, Paint.Align.LEFT);
         float d = g.delta();
-        if (!Float.isNaN(d)) {
-            text(c, (d < 0 ? "−" : "+") + String.format("%.2f", Math.abs(d)), tm.right - 10 * dp, tm.top + 44 * dp,
-                    12 * dp, d < 0 ? 0xFF7FE0A0 : C_RED, tfNum, Paint.Align.RIGHT);
-        }
-        drawMinimap(c, 20 * dp, tm.bottom + 8 * dp, Math.min(H * 0.20f, 118 * dp));
+        String sub = (g.bestLap > 0 ? fmt(g.bestLap) : "--:--.---");
+        int subCol = 0x99FFFFFF;
+        if (!Float.isNaN(d)) { sub = (d < 0 ? "−" : "+") + String.format("%.2f", Math.abs(d)); subCol = d < 0 ? 0xFF6BE8A5 : 0xFFFF6A5A; }
+        text(c, sub, tX, tY + 30 * dp, 11 * dp, subCol, tfNum, Paint.Align.LEFT);
 
-        // ===== شريط درِفت
-        if (g.mode == Game.MODE_DRIFT && pl.driftScore > 1) {
-            text(c, (int) pl.driftScore + " ×" + String.format("%.1f", 1f + Math.min(4f, pl.driftScore / 900f)),
-                    W / 2, H * 0.13f, 30 * dp, C_GOLD, tfBlack, Paint.Align.CENTER);
-            text(c, "سلسلة انزلاق", W / 2, H * 0.13f + 18 * dp, 11 * dp, C_MUT, tfMed, Paint.Align.CENTER);
+        // ================= أسفل اليسار: خريطة دائرية شفافة (فوق عجلة القيادة) =================
+        float mmS = Math.min(W * 0.26f, H * 0.165f);
+        float mmX = Math.min(W * 0.045f, 20 * dp);
+        float mmY = padY - padR - 8 * dp - mmS;
+        drawMinimap(c, mmX, Math.max(H * 0.20f, mmY), mmS);
+
+        // ================= أعلى الوسط: نقاط الانزلاق (منبثقة) =================
+        float popA = g.driftShown * (g.driftScore > 1f ? 1f : Math.max(0f, g.driftShown));
+        if (popA > 0.02f) {
+            int alpha = (int) (Math.min(1f, popA) * 255);
+            String big = "" + (int) g.driftScore;
+            String mul = "×" + String.format("%.1f", g.driftMult);
+            float py = H * 0.155f - (1f - Math.min(1f, popA)) * 10 * dp;
+            pt.setTextAlign(Paint.Align.CENTER);
+            pt.setTypeface(tfBlack); pt.setTextSize(34 * dp); pt.setColor(0xFFFFFFFF);
+            pt.setAlpha(alpha);
+            pt.setShadowLayer(10 * dp, 0, 3 * dp, 0x99000000);
+            c.drawText(big, W / 2 - 18 * dp, py, pt);
+            pt.setTypeface(tfBlack); pt.setTextSize(19 * dp);
+            pt.setColor(0xFFFFB238); pt.setAlpha(alpha);
+            c.drawText(mul, W / 2 + 46 * dp, py - 2 * dp, pt);
+            pt.clearShadowLayer(); pt.setAlpha(255); pt.setTextAlign(Paint.Align.LEFT);
+            text(c, "DRIFT", W / 2 - 18 * dp, py + 14 * dp, 9.5f * dp,
+                    (0x99FFFFFF & 0x00FFFFFF) | (alpha << 24), tfMed, Paint.Align.CENTER);
+        }
+
+        // شريط المهام الجانبي في وضع الانزلاق
+        if (g.mode == Game.MODE_DRIFT && g.scoreTotal > 1f) {
+            text(c, "" + (int) g.scoreTotal, W / 2, H * 0.075f, 15 * dp,
+                    0xFFFFFFFF, tfBlack, Paint.Align.CENTER);
+            text(c, "SCORE", W / 2, H * 0.075f + 13 * dp, 9 * dp, 0x99FFFFFF, tfMed, Paint.Align.CENTER);
         }
 
         drawControls(c, pl);
@@ -430,19 +483,41 @@ public class HudView extends View {
 
     void drawMinimap(Canvas c, float x, float y, float size) {
         if (mapPath == null) return;
-        ps.setColor(0x99101824);
-        c.drawCircle(x + size / 2, y + size / 2, size / 2, ps);
+        float cxm = x + size / 2, cym = y + size / 2, rad = size / 2;
+        // طبق زجاجي شفاف
+        ps.setColor(0x66101824);
+        c.drawCircle(cxm, cym, rad, ps);
+        ps.setStyle(Paint.Style.STROKE);
+        ps.setStrokeWidth(1.1f * dp);
+        ps.setColor(0x55FFFFFF);
+        c.drawCircle(cxm, cym, rad - 0.6f * dp, ps);
+        ps.setStyle(Paint.Style.FILL);
+
         c.save();
-        c.clipRect(x, y, x + size, y + size);
-        c.translate(x + size * 0.06f, y + size * 0.06f);
-        c.scale(size * 0.88f, size * 0.88f);
-        p.setStyle(Paint.Style.STROKE); p.setColor(0xFF8FA3BB); p.setStrokeWidth(1.6f * dp / size);
+        // قصّ دائري
+        Path circle = new Path();
+        circle.addCircle(cxm, cym, rad - 1.5f * dp, Path.Direction.CW);
+        c.clipPath(circle);
+        c.translate(x + size * 0.08f, y + size * 0.08f);
+        c.scale(size * 0.84f, size * 0.84f);
+        // المسار: خط رمادي فاتح + خط أبيض داخلي رفيع
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setColor(0x66FFFFFF); p.setStrokeWidth(3.0f * dp / size);
+        c.drawPath(mapPath, p);
+        p.setColor(0xEEFFFFFF); p.setStrokeWidth(1.25f * dp / size);
         c.drawPath(mapPath, p);
         p.setStyle(Paint.Style.FILL);
+        // أيقونات السيارات ملوّنة
         for (Core.Car cc : g.cars) {
             float mx = (cc.x - mapMinX) * mapScale, mz = (cc.z - mapMinZ) * mapScale;
-            ps.setColor(cc.isPlayer ? C_GOLD : 0xFFE8EDF5);
-            float rr = (cc.isPlayer ? 3.4f : 2.2f) * dp / size;
+            int col = cc.isPlayer ? 0xFFFFB238 : 0xFFFFFFFF;
+            float rr = (cc.isPlayer ? 3.6f : 2.4f) * dp / size;
+            if (cc.isPlayer) {
+                ps.setColor(0x55FFB238);
+                c.drawCircle(mx, mz, rr * 2.6f, ps);
+            }
+            ps.setColor(col);
             c.drawCircle(mx, mz, rr, ps);
         }
         c.restore();

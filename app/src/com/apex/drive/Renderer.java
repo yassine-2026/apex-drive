@@ -121,8 +121,23 @@ public class Renderer implements GLSurfaceView.Renderer {
     private int progMain, progSky, progCar;
     private int cuProj, cuView, cuModel, cuNrm, cuSun, cuCam, cuFogC, cuFogD,
             cuBase, cuTex, cuHasTex, cuMetal, cuRough, cuAlpha, cuCutoff, cuEmis;
+    private int cuSky, cuPaint, cuPaintOn, cuClear, cuEmisK;
+    Core.Car curCar = null;   // السيارة التي تُرسم الآن (لتمييز طلاء اللاعب)
     private int uProj, uView, uModel, uSun, uCam, uFogC, uFogD, uUnlit, uSpec;
     private int suInvVP, suSun, suSky;
+    // ===== 3.0: خط أنابيب HDR + ماء + ما بعد المعالجة =====
+    private int progWater, progBright, progBlur, progPost;
+    private int wProj, wView, wSky, wShore, wShoreHalf, wDeep, wShallow;
+    private int brTex, brThresh, blTex, blDir;
+    private int poTex, poBloom, poExpo, poBloomAmt, poBlur, poVig, poGrain, poSat, poSunScreen;
+    private int waterVao, waterVbo;
+    private int texShore;
+    private int hdrFbo, hdrColor, hdrDepth, bloomFboA, bloomFboB, bloomTexA, bloomTexB;
+    private int curProg = 0;
+    private final java.util.HashMap<String, Integer> uniCache = new java.util.HashMap<>();
+    private final float[] sunScreen = new float[3];
+    float bloomThresh = 0.85f;
+    float speedBlur = 0f;
 
     // تضاريس وأسفلت حقيقيان
     Terrain terrNear, terrFar;
@@ -130,6 +145,7 @@ public class Renderer implements GLSurfaceView.Renderer {
     private int tuProj, tuView, tuSun, tuCam, tuFogC, tuFogD, tuMode;
     private int tuTA, tuTB, tuTC, tuTD, tuTE, tuTF;
     private int texGroundA, texGroundN, texRockA, texRockN, texRoadA, texRoadN, texSky;
+    private int texSandA, texSandN, tuTG, tuTH;
     private int roadVbo, roadCount, roadVao, roadIbo;
     private android.graphics.Bitmap[] bmpKeep = new android.graphics.Bitmap[8];
     private final FloatBuffer vertTmp;
@@ -152,10 +168,17 @@ public class Renderer implements GLSurfaceView.Renderer {
     private final float[] invVP = new float[16];
     private int wpx = 1080, hpx = 1920;
 
-    // اتجاه الشمس مشتق من HDRI الحقيقي (alps_field): ارتفاع 42.1°، سمت 36.1°
-    static final float[] SUN = {0.437f, 0.670f, -0.599f};
-    static final float[] FOG = {0.60f, 0.65f, 0.70f};
-    static final float FOGDENS = 0.00040f;
+    // ===== 3.0: شمس غروب منخفضة (10°) فوق البحر + ضباب جوي دافئ =====
+    static final float[] SUN = {0.9936f, 0.1736f, -0.1051f};     // سمت 96°، ارتفاع 10°
+    static final float[] SUNC = {3.10f, 2.05f, 1.10f};           // لون الشمس × الشدة (HDR)
+    static final float[] SKYC = {0.150f, 0.185f, 0.260f};        // إضاءة السماء المحيطة
+    static final float[] HAZE = {0.880f, 0.615f, 0.400f};        // ضباب الأفق الدافئ
+    static final float[] FOG = {0.88f, 0.62f, 0.40f};
+    static final float FOGDENS = 0.00042f;
+    static final float EXPOSURE = 1.05f;
+    static final float BLOOM_AMT = 0.62f;
+    static final float[] PAINT = {0.86f, 0.235f, 0.045f, 0.72f};  // برتقالي معدني (linear, alpha=metal)
+    float timeSec = 0f;
 
     Core.Track track;
     Game game;
@@ -184,67 +207,76 @@ public class Renderer implements GLSurfaceView.Renderer {
     }
 
     /* ================= الشيدرات ================= */
+    /* ============ شيدرات 3.0 — HDR خطّي + غروب ذهبي + ماء + ما بعد المعالجة ============ */
+    static final String GLSL_COMMON = "" +
+            "precision highp float;\n" +
+            "uniform vec3 uSun,uSunC,uSkyC,uHazeC,uCam;\n" +
+            "uniform float uFogD,uTime;\n" +
+            "const float PI=3.14159265359;\n" +
+            "float hash21(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }\n" +
+            "float vn(vec2 p){ vec2 i=floor(p); vec2 f=fract(p); f=f*f*(3.0-2.0*f);\n" +
+            "  float a=hash21(i), b=hash21(i+vec2(1.0,0.0)), c=hash21(i+vec2(0.0,1.0)), d=hash21(i+vec2(1.0,1.0));\n" +
+            "  return mix(mix(a,b,f.x),mix(c,d,f.x),f.y); }\n" +
+            "float fbm5(vec2 p){ float s=0.0; float a=0.5; for(int i=0;i<5;i++){ s+=a*vn(p); p*=2.03; a*=0.5; } return s; }\n" +
+            "vec3 srgb(vec3 c){ return pow(max(c,vec3(0.0)),vec3(2.2)); }\n" +
+            "vec3 aces(vec3 x){ return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14),0.0,1.0); }\n" +
+            "vec2 skyUV(vec3 d){ return vec2(atan(d.z,d.x)/6.2831853+0.5, acos(clamp(d.y,-1.0,1.0))/3.1415926); }\n" +
+            "vec3 hazeCol(vec3 wp){\n" +
+            "  vec3 vr = normalize(wp-uCam);\n" +
+            "  float d = length(uCam-wp);\n" +
+            "  float f = 1.0-exp(-pow(d*uFogD,1.9));\n" +
+            "  float fwd = max(dot(vr,normalize(uSun)),0.0);\n" +
+            "  return mix(vec3(0.0), uHazeC*(1.0+1.9*pow(fwd,5.0)), clamp(f,0.0,0.97));\n" +
+            "}\n" +
+            "vec3 applyHaze(vec3 col, vec3 wp){ vec3 h=hazeCol(wp); float k=clamp(length(h)/max(length(uHazeC),1e-4),0.0,1.0); return col*(1.0-k)+h; }\n";
+
     static final String VS_MAIN = "#version 300 es\n" +
             "layout(location=0) in vec3 aPos;\n" +
             "layout(location=1) in vec3 aNrm;\n" +
             "layout(location=2) in vec3 aCol;\n" +
             "uniform mat4 uProj,uView,uModel;\n" +
-            "out vec3 vN; out vec3 vC; out vec3 vW;\n" +
-            "void main(){ vec4 w=uModel*vec4(aPos,1.0); vW=w.xyz;\n" +
-            "  vN=mat3(uModel)*aNrm; vC=aCol; gl_Position=uProj*uView*w; }";
+            "out vec3 vN,vC,vW;\n" +
+            "void main(){ vec4 w=uModel*vec4(aPos,1.0); vW=w.xyz; vN=mat3(uModel)*aNrm; vC=aCol;\n" +
+            "  gl_Position=uProj*uView*w; }\n";
 
-    static final String FS_MAIN = "#version 300 es\n" +
-            "precision highp float;\n" +
-            "in vec3 vN; in vec3 vC; in vec3 vW;\n" +
-            "uniform vec3 uSun,uCam,uFogC; uniform float uFogD,uUnlit,uSpec;\n" +
+    static final String FS_MAIN = "#version 300 es\n" + GLSL_COMMON +
+            "in vec3 vN,vC,vW;\n" +
             "out vec4 oc;\n" +
             "void main(){\n" +
-            "  vec3 base=vC;\n" +
-            "  vec3 col;\n" +
-            "  if(uUnlit>0.5){ col=base; }\n" +
-            "  else{\n" +
-            "    vec3 N=normalize(vN); vec3 L=normalize(uSun);\n" +
-            "    vec3 Vv=normalize(uCam-vW);\n" +
-            "    if(dot(N,Vv)<0.0) N=-N;\n" +
-            "    float ndl=max(dot(N,L),0.0);\n" +
-            "    vec3 skyC=vec3(0.42,0.50,0.68), grdC=vec3(0.22,0.17,0.12);\n" +
-            "    vec3 amb=mix(grdC,skyC,N.y*0.5+0.5)*1.02;\n" +
-            "    float fill=max(dot(N,normalize(vec3(-L.x,0.30,-L.z))),0.0);\n" +
-            "    vec3 V=Vv; vec3 H=normalize(L+V);\n" +
-            "    float sp=pow(max(dot(N,H),0.0),48.0)*uSpec;\n" +
-            "    col=base*(amb+ndl*vec3(1.55,1.16,0.80)*1.30+fill*vec3(0.30,0.34,0.44))\n" +
-            "        +vec3(1.0,0.86,0.62)*sp;\n" +
-            "    float fres=pow(1.0-max(dot(N,Vv),0.0),4.0);\n" +
-            "    vec3 refl=mix(vec3(0.30,0.30,0.34),vec3(1.02,0.70,0.42),0.60);\n" +
-            "    col=mix(col,refl,clamp(fres*uSpec*0.72,0.0,0.45));\n" +
-            "  }\n" +
-            "  float d=length(uCam-vW);\n" +
-            "  float f=1.0-exp(-pow(d*uFogD,2.0));\n" +
-            "  col=mix(col,uFogC,clamp(f,0.0,0.97));\n" +
+            "  vec3 N=normalize(vN); vec3 V=normalize(uCam-vW); if(dot(N,V)<0.0) N=-N;\n" +
+            "  vec3 L=normalize(uSun);\n" +
+            "  float ndl=max(dot(N,L),0.0);\n" +
+            "  vec3 base=srgb(vC);\n" +
+            "  vec3 col=base*(uSunC*ndl*0.95+uSkyC*(0.42+0.58*N.y));\n" +
+            "  vec3 H=normalize(L+V);\n" +
+            "  float sp=pow(max(dot(N,H),0.0),70.0);\n" +
+            "  col+=uSunC*sp*0.30*(0.35+0.65*base.g);\n" +
+            "  col=applyHaze(col,vW);\n" +
             "  oc=vec4(col,1.0);\n" +
-            "}";
+            "}\n";
 
     static final String VS_SKY = "#version 300 es\n" +
             "layout(location=0) in vec2 aPos;\n" +
             "uniform mat4 uInvVP; out vec3 vDir;\n" +
-            "void main(){ vec4 p=uInvVP*vec4(aPos,1.0,1.0); vDir=p.xyz/p.w; gl_Position=vec4(aPos,0.9999,1.0); }";
+            "void main(){ vec4 p=uInvVP*vec4(aPos,1.0,1.0); vDir=p.xyz/p.w; gl_Position=vec4(aPos,0.9999,1.0); }\n";
 
-    static final String FS_SKY = "#version 300 es\n" +
-            "precision highp float;\n" +
-            "in vec3 vDir; uniform sampler2D uSky; uniform vec3 uSunDir; out vec4 oc;\n" +
+    static final String FS_SKY = "#version 300 es\n" + GLSL_COMMON +
+            "in vec3 vDir;\n" +
+            "uniform sampler2D uSky;\n" +
+            "out vec4 oc;\n" +
             "void main(){\n" +
             "  vec3 d=normalize(vDir);\n" +
-            "  float u=atan(d.z,d.x)/6.2831853+0.5;\n" +
-            "  float v=acos(clamp(d.y,-1.0,1.0))/3.1415926;\n" +
-            "  vec3 col=texture(uSky,vec2(u,v)).rgb;\n" +
-            "  col=pow(col,vec3(1.06));\n" +
-            "  float s=max(dot(d,normalize(uSunDir)),0.0);\n" +
-            "  col+=vec3(1.0,0.88,0.66)*pow(s,260.0)*1.35;\n" +
-            "  col+=vec3(1.0,0.82,0.58)*pow(s,16.0)*0.14;\n" +
-            "  oc=vec4(col,1.0);\n" +
+            "  vec3 L=normalize(uSun);\n" +
+            "  vec3 c=srgb(texture(uSky,skyUV(d)).rgb)*1.55;\n" +
+            "  float s=max(dot(d,L),0.0);\n" +
+            "  c+=uSunC*pow(s,2200.0)*26.0;                       // قرص الشمس (HDR → بلوم)\n" +
+            "  c+=uSunC*pow(s,42.0)*0.62;                         // هالة حول الشمس\n" +
+            "  c+=uSunC*pow(s,6.0)*0.10;\n" +
+            "  c+=uHazeC*exp(-max(d.y,0.0)*7.0)*0.55;             // ضباب الأفق\n" +
+            "  c=mix(c,uHazeC*1.1,clamp(-d.y*3.0,0.0,0.85));      // تحت الأفق\n" +
+            "  oc=vec4(c,1.0);\n" +
             "}\n";
 
-    // ---------------- تضاريس حقيقية + أسفلت حقيقي ----------------
     static final String VS_TERR = "#version 300 es\n" +
             "layout(location=0) in vec3 aPos;\n" +
             "layout(location=1) in vec3 aNrm;\n" +
@@ -253,15 +285,13 @@ public class Renderer implements GLSurfaceView.Renderer {
             "uniform mat4 uProj,uView;\n" +
             "out vec3 vN,vW; out float vSh; out vec2 vUV;\n" +
             "void main(){ vW=aPos; vN=aNrm; vSh=aShade; vUV=aUV;\n" +
-            "  gl_Position=uProj*uView*vec4(aPos,1.0); }";
+            "  gl_Position=uProj*uView*vec4(aPos,1.0); }\n";
 
-    static final String FS_TERR = "#version 300 es\n" +
-            "precision highp float;\n" +
+    static final String FS_TERR = "#version 300 es\n" + GLSL_COMMON +
             "in vec3 vN,vW; in float vSh; in vec2 vUV;\n" +
-            "uniform vec3 uSun,uCam,uFogC; uniform float uFogD,uMode;\n" +
-            "uniform sampler2D uTA,uTB,uTC,uTD,uTE,uTF;\n" +
+            "uniform float uMode;\n" +
+            "uniform sampler2D uTA,uTB,uTC,uTD,uTE,uTF,uTG,uTH;\n" +
             "out vec4 oc;\n" +
-            "vec3 s2l(vec3 c){ return pow(c,vec3(2.2)); }\n" +
             "mat3 cotFrame(vec3 N,vec3 p,vec2 uv){\n" +
             "  vec3 dp1=dFdx(p),dp2=dFdy(p); vec2 du1=dFdx(uv),du2=dFdy(uv);\n" +
             "  vec3 dp2p=cross(dp2,N),dp1p=cross(N,dp1);\n" +
@@ -277,49 +307,51 @@ public class Renderer implements GLSurfaceView.Renderer {
             "  vec3 alb; vec3 nmp; float gloss; float nstr; vec2 tuv;\n" +
             "  if(uMode>0.5){\n" +
             "    tuv=vUV;\n" +
-            "    alb=s2l(texture(uTE,tuv,1.0).rgb)*0.80;\n" +
+            "    alb=srgb(texture(uTE,tuv).rgb);\n" +
             "    nmp=texture(uTF,tuv*vec2(2.0,2.0)).rgb*2.0-1.0;\n" +
-            "    gloss=0.45; nstr=0.55;\n" +
+            "    gloss=0.40; nstr=0.50;\n" +
             "  } else {\n" +
-            "    tuv=vUV*0.042;\n" +
+            "    tuv=vUV*0.040;\n" +
             "    float slope=1.0-clamp(N.y,0.0,1.0);\n" +
-            "    float rockW=smoothstep(0.32,0.74,slope);\n" +
-            "    rockW=clamp(rockW+smoothstep(120.0,300.0,vW.y-1850.0)*0.45,0.0,1.0);\n" +
-            "    vec3 gA=s2l(texture(uTA,tuv).rgb);\n" +
-            "    vec3 gB=s2l(texture(uTA,tuv*0.317+vec2(0.37,0.61)).rgb);\n" +
-            "    vec3 gC=s2l(texture(uTA,tuv*1.83+vec2(0.11,0.29)).rgb);\n" +
-            "    gA=gA*0.62+gB*0.26+gC*0.12;\n" +
-            "    float lum=dot(gA,vec3(0.30,0.59,0.11));\n" +
-            "    gA=mix(vec3(lum),gA,0.80)*vec3(1.00,0.99,0.94);\n" +
-            "    float macro=texture(uTA,vW.xz*0.0042).g;\n" +
-            "    gA*=mix(0.74,1.20,macro);\n" +
-            "    vec3 gN=texture(uTB,tuv).rgb*2.0-1.0;\n" +
+            "    float hgt=vW.y;\n" +
+            "    vec3 sandA=srgb(texture(uTG,tuv*0.85).rgb);\n" +
+            "    vec3 sandB=srgb(texture(uTG,tuv*2.70+vec2(0.37,0.19)).rgb);\n" +
+            "    vec3 sandC=mix(sandA,sandB,0.42)*vec3(1.34,1.20,0.99);\n" +
+            "    vec3 gnd=srgb(texture(uTA,tuv*1.45).rgb)*vec3(1.04,0.95,0.80);\n" +
             "    vec3 bw=pow(abs(N),vec3(4.0)); bw/=max(bw.x+bw.y+bw.z,1e-4);\n" +
-            "    vec2 ux=vW.zy*0.075, uy=vW.xz*0.075, uz=vW.xy*0.075;\n" +
-            "    vec3 rA=s2l(texture(uTC,ux).rgb)*bw.x+s2l(texture(uTC,uy).rgb)*bw.y+s2l(texture(uTC,uz).rgb)*bw.z;\n" +
+            "    vec2 ux=vW.zy*0.085, uy=vW.xz*0.085, uz=vW.xy*0.085;\n" +
+            "    vec3 rA=srgb(texture(uTC,ux).rgb)*bw.x+srgb(texture(uTC,uy).rgb)*bw.y+srgb(texture(uTC,uz).rgb)*bw.z;\n" +
             "    vec3 rN1=texture(uTD,ux).rgb*2.0-1.0, rN2=texture(uTD,uy).rgb*2.0-1.0, rN3=texture(uTD,uz).rgb*2.0-1.0;\n" +
-            "    rA*=vec3(0.86,0.84,0.80);\n" +
-            "    alb=mix(gA,rA,rockW);\n" +
-            "    nmp=mix(gN,(rN1*bw.x+rN2*bw.y+rN3*bw.z),rockW);\n" +
-            "    gloss=0.10; nstr=0.95;\n" +
+            "    float band=fbm5(vec2(hgt*0.26,(vW.x+vW.z)*0.0030));\n" +
+            "    float band2=fbm5(vec2(hgt*1.15,(vW.z-vW.x)*0.010));\n" +
+            "    vec3 rockTint=mix(vec3(1.14,0.83,0.63),vec3(0.99,0.88,0.78),smoothstep(0.18,0.82,band));\n" +
+            "    rockTint=mix(rockTint,vec3(1.16,0.72,0.48),smoothstep(0.55,0.95,band)*0.35);\n" +
+            "    vec3 rockW2=rockTint*(0.80+0.34*smoothstep(0.25,0.75,band2))*(0.90+0.20*band);\n" +
+            "    vec3 rock=rA*rockW2*vec3(0.98,0.94,0.92);\n" +
+            "    float rockW=smoothstep(0.26,0.62,slope);\n" +
+            "    rockW=clamp(rockW+smoothstep(60.0,150.0,hgt)*0.35,0.0,1.0);\n" +
+            "    alb=mix(mix(sandC,gnd,smoothstep(7.0,34.0,hgt)*0.45),rock,rockW);\n" +
+            "    float wet=smoothstep(1.6,0.05,hgt);\n" +
+            "    alb*=mix(1.0,0.58,wet);\n" +
+            "    alb=mix(alb,sandC*vec3(0.80,0.78,0.76),smoothstep(1.1,0.25,hgt)*0.70);\n" +
+            "    nmp=mix(mix(texture(uTH,tuv).rgb,texture(uTB,tuv).rgb,0.35)*2.0-1.0,\n" +
+            "            (rN1*bw.x+rN2*bw.y+rN3*bw.z),rockW);\n" +
+            "    gloss=mix(0.08,0.30,wet); nstr=0.90;\n" +
             "  }\n" +
-            "  float fade=clamp(1.0-dist/190.0,0.0,1.0);\n" +
+            "  float fade=clamp(1.0-dist/210.0,0.0,1.0);\n" +
             "  mat3 tf=cotFrame(N,vW,tuv*7.0);\n" +
-            "  vec3 Nm=normalize(tf*vec3(nmp.xy*nstr*mix(0.22,1.0,fade),max(nmp.z,0.30)));\n" +
+            "  vec3 Nm=normalize(tf*vec3(nmp.xy*nstr*mix(0.20,1.0,fade),max(nmp.z,0.30)));\n" +
             "  if(!gl_FrontFacing) Nm=-Nm;\n" +
             "  float ndl=max(dot(Nm,L),0.0);\n" +
             "  float sh=clamp(vSh,0.0,1.0);\n" +
-            "  if(uMode>0.5) sh=max(sh,0.88);\n" +
-            "  vec3 skyA=mix(vec3(0.038,0.042,0.040),vec3(0.090,0.120,0.170),clamp(N.y*0.5+0.5,0.0,1.0));\n" +
-            "  vec3 sunC=vec3(1.00,0.94,0.84)*2.05;\n" +
-            "  vec3 col=alb*(skyA*sh*1.55+sunC*ndl*sh);\n" +
+            "  if(uMode>0.5) sh=max(sh,0.90);\n" +
+            "  vec3 sunTint=uSunC*ndl*sh;\n" +
+            "  vec3 skyTint=uSkyC*(0.45+0.55*clamp(Nm.y,0.0,1.0))*mix(0.55,1.0,sh);\n" +
+            "  vec3 col=alb*(sunTint+skyTint);\n" +
             "  vec3 H=normalize(L+V);\n" +
-            "  float sp=pow(max(dot(Nm,H),0.0),mix(10.0,300.0,gloss));\n" +
-            "  col+=vec3(1.0,0.96,0.90)*sp*(uMode>0.5?0.55:0.05)*ndl*sh;\n" +
-            "  col=col/(1.0+col)*1.12;\n" +
-            "  col=pow(clamp(col,0.0,1.0),vec3(1.0/2.2));\n" +
-            "  float f=1.0-exp(-pow(dist*uFogD,1.75)*1.25);\n" +
-            "  col=mix(col,uFogC,clamp(f,0.0,0.985));\n" +
+            "  float sp=pow(max(dot(Nm,H),0.0),mix(14.0,260.0,gloss));\n" +
+            "  col+=uSunC*sp*(uMode>0.5?0.30:0.10)*ndl*sh;\n" +
+            "  col=applyHaze(col,vW);\n" +
             "  oc=vec4(col,1.0);\n" +
             "}\n";
 
@@ -330,130 +362,247 @@ public class Renderer implements GLSurfaceView.Renderer {
             "uniform mat4 uProj,uView,uModel; uniform mat3 uNrmM;\n" +
             "out vec3 vN; out vec3 vW; out vec2 vUV;\n" +
             "void main(){ vec4 w=uModel*vec4(aPos,1.0); vW=w.xyz; vN=uNrmM*aNrm; vUV=aUV;\n" +
-            "  gl_Position=uProj*uView*w; }";
+            "  gl_Position=uProj*uView*w; }\n";
 
-    static final String FS_CAR = "#version 300 es\n" +
-            "precision highp float;\n" +
+    static final String FS_CAR = "#version 300 es\n" + GLSL_COMMON +
             "in vec3 vN; in vec3 vW; in vec2 vUV;\n" +
-            "uniform vec3 uSun,uCam,uFogC,uEmis;\n" +
-            "uniform float uFogD,uMetal,uRough,uAlpha,uCutoff,uHasTex;\n" +
-            "uniform vec4 uBase; uniform sampler2D uTex;\n" +
+            "uniform vec4 uBase; uniform sampler2D uTex; uniform sampler2D uSky;\n" +
+            "uniform vec4 uPaint;\n" +
+            "uniform vec3 uEmis;\n" +
+            "uniform float uMetal,uRough,uAlpha,uCutoff,uHasTex,uPaintOn,uClear,uEmisK;\n" +
             "out vec4 oc;\n" +
             "void main(){\n" +
             "  vec4 texel = uHasTex>0.5 ? texture(uTex,vUV) : vec4(1.0);\n" +
             "  vec4 base = uBase*texel;\n" +
-            "  float a = base.a*uAlpha;\n" +
-            "  if(a < uCutoff) discard;\n" +
-            "  vec3 N=normalize(vN); vec3 V=normalize(uCam-vW);\n" +
-            "  if(dot(N,V)<0.0) N=-N;\n" +
-            "  vec3 L=normalize(uSun);\n" +
-            "  float ndl=max(dot(N,L),0.0);\n" +
-            "  float metal=clamp(uMetal,0.0,1.0), rough=clamp(uRough,0.07,1.0);\n" +
-            "  vec3 F0=mix(vec3(0.045),base.rgb,metal);\n" +
-            "  float NdotV=max(dot(N,V),0.0);\n" +
-            "  vec3 F=F0+(vec3(1.0)-F0)*pow(1.0-NdotV,5.0);\n" +
+            "  vec3 alb = srgb(base.rgb);\n" +
+            "  float metal = clamp(uMetal,0.0,1.0);\n" +
+            "  if(uPaintOn>0.5){ alb = uPaint.rgb; metal = uPaint.a; }\n" +
+            "  float rough = clamp(uRough,0.055,1.0);\n" +
+            "  vec3 N=normalize(vN); vec3 V=normalize(uCam-vW); if(dot(N,V)<0.0) N=-N;\n" +
+            "  vec3 L=normalize(uSun); vec3 H=normalize(L+V);\n" +
+            "  float ndl=max(dot(N,L),0.0), ndv=max(dot(N,V),0.0), ndh=max(dot(N,H),0.0);\n" +
+            "  float a=max(rough*rough,0.0025);\n" +
+            "  float a2=a*a;\n" +
+            "  float D=a2/(PI*pow(ndh*ndh*(a2-1.0)+1.0,2.0));\n" +
+            "  float G=0.25/max(ndv*ndl,0.02);\n" +
+            "  vec3 F0=mix(vec3(0.042),alb,metal);\n" +
+            "  vec3 F=F0+(vec3(1.0)-F0)*pow(1.0-max(dot(V,H),0.0),5.0);\n" +
+            "  vec3 spec=uSunC*D*G*F*ndl*0.85;\n" +
+            "  float fres=pow(1.0-ndv,5.0);\n" +
             "  vec3 R=reflect(-V,N);\n" +
-            "  float up=clamp(R.y*0.5+0.5,0.0,1.0);\n" +
-            "  vec3 env=mix(vec3(0.30,0.28,0.25),vec3(0.62,0.74,0.98),up)*1.02;\n" +
-            "  env+=vec3(1.0,0.74,0.44)*pow(max(dot(R,L),0.0),26.0)*1.15;\n" +
-            "  vec3 diff=base.rgb*(1.0-metal*0.85);\n" +
-            "  float shin=exp2(11.0*(1.0-rough));\n" +
-            "  vec3 H=normalize(L+V);\n" +
-            "  float spec=pow(max(dot(N,H),0.0),shin)*(shin+8.0)/22.0;\n" +
-            "  float rim=pow(1.0-NdotV,3.0);\n" +
-            "  float clear=clamp((0.16-rough)*5.2,0.0,1.0)*(1.0-metal*0.75);\n" +   // زجاج/طلاء لامع
-            "  vec3 refl=F*env*(0.58-rough*0.26);\n" +            // انعكاس مضبوط: لا يشبّع أبيض
-            "  refl=min(refl,vec3(0.72));\n" +
-            "  vec3 specC=vec3(1.0,0.95,0.88)*spec*0.26*(0.35+0.65*metal);\n" +
-            "  specC=specC/(vec3(1.0)+specC);\n" +                     // عزل اللمعة (لا أبيض محروق)
-            "  vec3 col=diff*(0.48+0.58*ndl)*vec3(1.05,1.00,0.94)\n" +
-            "          +diff*vec3(0.13,0.15,0.21)*max(N.y,0.0)\n" +
-            "          +refl\n" +
-            "          +env*rim*0.09\n" +
-            "          +specC\n" +
-            "          +uEmis;\n" +
-            "  col*=mix(1.0,0.62,clear);\n" +
-            "  if(col.r>0.78||col.g>0.78||col.b>0.78){ vec3 k=max(col-vec3(0.78),vec3(0.0)); col=min(col,vec3(0.78))+k/(vec3(1.0)+k*2.2); }\n" +
-            "  float d=length(uCam-vW);\n" +
-            "  float f=1.0-exp(-pow(d*uFogD,2.0));\n" +
-            "  col=mix(col,uFogC,clamp(f,0.0,0.97));\n" +
-            "  oc=vec4(col,a);\n" +
-            "}";
+            "  vec3 env=srgb(textureLod(uSky,skyUV(R),rough*5.5+0.6).rgb)*1.45;\n" +
+            "  vec3 diff=alb*(1.0-metal);\n" +
+            "  vec3 col=diff*(uSunC*ndl*0.92+uSkyC*(0.42+0.58*N.y)*0.95);\n" +
+            "  col+=env*(F0+(vec3(1.0)-F0)*fres)*(1.0-rough*0.55)*0.95;\n" +
+            "  col+=spec;\n" +
+            "  if(uClear>0.5){                                   // طبقة ورنيش (clearcoat) على الطلاء والزجاج\n" +
+            "    float ac=0.0216; float Dc=ac/(PI*pow(ndh*ndh*(ac-1.0)+1.0,2.0));\n" +
+            "    vec3 Fc=vec3(0.05)+(vec3(1.0)-vec3(0.05))*pow(1.0-ndv,5.0);\n" +
+            "    col+=uSunC*Dc*G*Fc*ndl*1.15;\n" +
+            "    col+=env*Fc*(1.0-ndv*0.4)*0.55;\n" +
+            "  }\n" +
+            "  col+=alb*2.6*uEmisK + uEmis*6.0*uEmisK;           // مصابيح LED متوهجة (أحمر)\n" +
+            "  float rim = pow(1.0-ndv,3.2);                     // ضوء حدّي دافئ من الشمس المنخفضة\n" +
+            "  col += uSunC*rim*0.30*(0.35+0.65*max(dot(N,normalize(vec3(uSun.x,0.0,uSun.z))),0.0));\n" +
+            "  col=applyHaze(col,vW);\n" +
+            "  float aout=base.a*uAlpha;\n" +
+            "  if(aout<uCutoff) discard;\n" +
+            "  oc=vec4(col,aout);\n" +
+            "}\n";
 
-    /* ---- آثار إطارات شبه شفافة بحواف ناعمة (كانت مستطيلات سوداء معتمة) ---- */
+    static final String VS_WATER = "#version 300 es\n" +
+            "layout(location=0) in vec2 aXZ;\n" +
+            "uniform mat4 uProj,uView;\n" +
+            "out vec3 vW;\n" +
+            "void main(){ vec3 w=vec3(aXZ.x,0.0,aXZ.y); vW=w; gl_Position=uProj*uView*vec4(w,1.0); }\n";
+
+    static final String FS_WATER = "#version 300 es\n" + GLSL_COMMON +
+            "in vec3 vW;\n" +
+            "uniform sampler2D uSky,uShore;\n" +
+            "uniform float uShoreHalf;\n" +
+            "uniform vec3 uDeepC,uShallowC;\n" +
+            "out vec4 oc;\n" +
+            "vec3 waveN(vec2 p,float t){\n" +
+            "  vec3 n=vec3(0.0,1.0,0.0);\n" +
+            "  vec2 d1=normalize(vec2(1.0,0.35)), d2=normalize(vec2(-0.4,1.0)), d3=normalize(vec2(0.7,-0.8));\n" +
+            "  float amp=1.0;\n" +
+            "  n.xz+=d1*0.060*cos(dot(p,d1)*0.34+t*1.25)*amp;\n" +
+            "  n.xz+=d2*0.042*cos(dot(p,d2)*0.71+t*1.75)*amp;\n" +
+            "  n.xz+=d3*0.024*cos(dot(p,d3)*1.65+t*2.90)*amp;\n" +
+            "  n.xz+=(vec2(vn(p*0.30+t*0.10),vn(p*0.30+13.7-t*0.12))-0.5)*0.085;\n" +
+            "  return normalize(n);\n" +
+            "}\n" +
+            "void main(){\n" +
+            "  vec2 p=vW.xz;\n" +
+            "  vec3 N=waveN(p,uTime);\n" +
+            "  vec3 V=normalize(uCam-vW);\n" +
+            "  vec3 L=normalize(uSun);\n" +
+            "  vec2 suv=p/(uShoreHalf*2.0)+0.5;\n" +
+            "  float hgt=texture(uShore,clamp(suv,0.001,0.999)).r*70.0-24.0;\n" +
+            "  float deep=smoothstep(-1.0,-16.0,hgt);\n" +
+            "  vec3 body=mix(uShallowC,uDeepC,deep);\n" +
+            "  float fres=0.022+0.978*pow(1.0-max(dot(N,V),0.0),5.0);\n" +
+            "  vec3 R=reflect(-V,N);\n" +
+            "  vec3 refl=srgb(textureLod(uSky,skyUV(R),2.5).rgb)*1.30;\n" +
+            "  vec3 col=mix(body,refl,clamp(fres,0.0,0.95));\n" +
+            "  float glit=pow(max(dot(reflect(-L,N),V),0.0),820.0);\n" +
+            "  float sheen=pow(max(dot(reflect(-L,N),V),0.0),64.0);\n" +
+            "  col+=uSunC*glit*7.0;\n" +
+            "  col+=uSunC*sheen*0.16;\n" +
+            "  float foamBand=smoothstep(1.1,-0.2,hgt)*smoothstep(-2.6,-0.1,hgt);\n" +
+            "  float foam=foamBand*smoothstep(0.38,0.78,fbm5(p*0.55+vec2(uTime*0.22,uTime*0.13)));\n" +
+            "  foam+=smoothstep(0.55,0.90,fbm5(p*1.9-uTime*0.35))*smoothstep(0.6,0.0,hgt)*0.55;\n" +
+            "  col=mix(col,vec3(0.92,0.90,0.86)*(0.65+0.45*uSunC.g),clamp(foam,0.0,0.85));\n" +
+            "  col=applyHaze(col,vW);\n" +
+            "  oc=vec4(col,1.0);\n" +
+            "}\n";
+
     static final String VS_SKID = "#version 300 es\n" +
             "layout(location=0) in vec3 aPos;\n" +
             "layout(location=1) in vec2 aUV;\n" +
             "layout(location=2) in float aA;\n" +
             "uniform mat4 uProj,uView;\n" +
             "out vec2 vUV; out float vA; out vec3 vW;\n" +
-            "void main(){ vUV=aUV; vA=aA; vW=aPos; gl_Position=uProj*uView*vec4(aPos,1.0); }";
+            "void main(){ vUV=aUV; vA=aA; vW=aPos; gl_Position=uProj*uView*vec4(aPos,1.0); }\n";
 
-    static final String FS_SKID = "#version 300 es\n" +
-            "precision highp float;\n" +
+    static final String FS_SKID = "#version 300 es\n" + GLSL_COMMON +
             "in vec2 vUV; in float vA; in vec3 vW;\n" +
-            "uniform vec3 uCam,uFogC; uniform float uFogD;\n" +
             "out vec4 oc;\n" +
             "void main(){\n" +
-            "  float edge=1.0-smoothstep(0.30,0.5,abs(vUV.x-0.5));\n" +   // تلاشي عند الحافتين
+            "  float edge=1.0-smoothstep(0.30,0.5,abs(vUV.x-0.5));\n" +
             "  float a=vA*edge;\n" +
             "  if(a<0.01) discard;\n" +
-            "  float d=length(uCam-vW);\n" +
-            "  float f=1.0-exp(-pow(d*uFogD,2.0));\n" +
-            "  vec3 c=mix(vec3(0.075,0.072,0.070),uFogC,clamp(f,0.0,0.85));\n" +
-            "  oc=vec4(c,a);\n" +
-            "}";
+            "  vec3 c=vec3(0.030,0.028,0.026);\n" +
+            "  vec3 h=hazeCol(vW);\n" +
+            "  float k=length(h)/max(length(uHazeC),1e-4);\n" +
+            "  oc=vec4(c*(1.0-k)+h,a);\n" +
+            "}\n";
 
-    /* ---- ظلال ناعمة حقيقية + دخان: قناع إشعاعي في الشيدر (لا مستطيلات سوداء) ---- */
     static final String VS_SOFT = "#version 300 es\n" +
             "layout(location=0) in vec3 aPos;\n" +
             "layout(location=1) in vec2 aUV;\n" +
             "layout(location=2) in vec4 aCol;\n" +
             "uniform mat4 uProj,uView;\n" +
-            "out vec2 vUV; out vec4 vCol; out vec3 vW;\n" +
-            "void main(){ vUV=aUV; vCol=aCol; vW=aPos; gl_Position=uProj*uView*vec4(aPos,1.0); }";
+            "out vec2 vUV; out vec4 vC; out vec3 vW;\n" +
+            "void main(){ vUV=aUV; vC=aCol; vW=aPos; gl_Position=uProj*uView*vec4(aPos,1.0); }\n";
 
-    static final String FS_SOFT = "#version 300 es\n" +
-            "precision highp float;\n" +
-            "in vec2 vUV; in vec4 vCol; in vec3 vW;\n" +
-            "uniform vec3 uCam,uFogC; uniform float uFogD,uSoft;\n" +
+    static final String FS_SOFT = "#version 300 es\n" + GLSL_COMMON +
+            "in vec2 vUV; in vec4 vC; in vec3 vW;\n" +
             "out vec4 oc;\n" +
             "void main(){\n" +
-            "  vec2 d=vUV-0.5; float r=length(d)*2.0;\n" +
-            "  float mask=1.0-smoothstep(0.25,1.0,r);\n" +
-            "  float a=vCol.a*mask*uSoft;\n" +
+            "  vec2 d=vUV*2.0-1.0;\n" +
+            "  float r=length(d);\n" +
+            "  float m=1.0-smoothstep(0.15,1.0,r);\n" +
+            "  m*=m;\n" +
+            "  float a=vC.a*m;\n" +
             "  if(a<0.004) discard;\n" +
-            "  float dist=length(uCam-vW);\n" +
-            "  float f=1.0-exp(-pow(dist*uFogD,2.0));\n" +
-            "  oc=vec4(mix(vCol.rgb,uFogC,clamp(f,0.0,0.9)),a);\n" +
-            "}";
+            "  vec3 c=vC.rgb;\n" +
+            "  vec3 h=hazeCol(vW);\n" +
+            "  float k=length(h)/max(length(uHazeC),1e-4);\n" +
+            "  oc=vec4(c*(1.0-k)+h,a);\n" +
+            "}\n";
 
-    /* ---- شجر: sprite نباتي باختبار شفافية وحجب ظل بسيط ---- */
     static final String VS_VEG = "#version 300 es\n" +
             "layout(location=0) in vec3 aPos;\n" +
             "layout(location=1) in vec2 aUV;\n" +
             "layout(location=2) in float aTint;\n" +
             "uniform mat4 uProj,uView;\n" +
             "out vec2 vUV; out vec3 vW; out float vT;\n" +
-            "void main(){ vUV=aUV; vT=aTint; vW=aPos; gl_Position=uProj*uView*vec4(aPos,1.0); }";
+            "void main(){ vUV=aUV; vT=aTint; vW=aPos; gl_Position=uProj*uView*vec4(aPos,1.0); }\n";
 
-    static final String FS_VEG = "#version 300 es\n" +
-            "precision highp float;\n" +
+    static final String FS_VEG = "#version 300 es\n" + GLSL_COMMON +
             "in vec2 vUV; in vec3 vW; in float vT;\n" +
-            "uniform sampler2D uTex; uniform vec3 uSun,uCam,uFogC; uniform float uFogD;\n" +
+            "uniform sampler2D uTex;\n" +
             "out vec4 oc;\n" +
             "void main(){\n" +
             "  vec4 tx=texture(uTex,vUV);\n" +
-            "  if(tx.a<0.35) discard;\n" +
-            "  vec3 base=tx.rgb*vT*vec3(0.74,1.00,0.62);\n" +
+            "  if(tx.a<0.34) discard;\n" +
+            "  vec3 base=srgb(tx.rgb)*vT;\n" +
             "  vec3 L=normalize(uSun);\n" +
-            "  float ndl=0.62+0.38*abs(L.y);\n" +
-            "  vec3 col=base*(0.55+0.75*ndl)*vec3(1.05,1.00,0.92)*1.05;\n" +
-            "  float dist=length(uCam-vW);\n" +
-            "  float f=1.0-exp(-pow(dist*uFogD,2.0));\n" +
-            "  col=mix(col,uFogC,clamp(f,0.0,0.95));\n" +
+            "  float ndl=0.55+0.45*abs(L.y);\n" +
+            "  vec3 V=normalize(uCam-vW);\n" +
+            "  float back=pow(max(dot(-V,L),0.0),2.5);          // إضاءة خلفية (غروب)\n" +
+            "  vec3 col=base*(uSunC*ndl*0.90+uSkyC*0.55);\n" +
+            "  col+=base*uSunC*back*0.85;\n" +
+            "  col=applyHaze(col,vW);\n" +
             "  oc=vec4(col,1.0);\n" +
-            "}";
+            "}\n";
+
+    static final String VS_POST = "#version 300 es\n" +
+            "out vec2 vUV;\n" +
+            "void main(){ vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));\n" +
+            "  vUV=p; gl_Position=vec4(p*2.0-1.0,0.0,1.0); }\n";
+
+    static final String FS_BRIGHT = "#version 300 es\n" + GLSL_COMMON + GLSL_COMMON +
+            "in vec2 vUV;\n" +
+            "uniform sampler2D uTex;\n" +
+            "uniform float uThresh;\n" +
+            "out vec4 oc;\n" +
+            "void main(){\n" +
+            "  vec3 c=texture(uTex,vUV).rgb;\n" +
+            "  float l=max(max(c.r,c.g),c.b);\n" +
+            "  float w=max(l-uThresh,0.0)/max(l,1e-4);\n" +
+            "  oc=vec4(c*w,1.0);\n" +
+            "}\n";
+
+    static final String FS_BLUR = "#version 300 es\n" + GLSL_COMMON + GLSL_COMMON +
+            "in vec2 vUV;\n" +
+            "uniform sampler2D uTex;\n" +
+            "uniform vec2 uDir;\n" +
+            "out vec4 oc;\n" +
+            "void main(){\n" +
+            "  vec3 s=texture(uTex,vUV).rgb*0.2270;\n" +
+            "  s+=texture(uTex,vUV+uDir*1.3846).rgb*0.3162;\n" +
+            "  s+=texture(uTex,vUV-uDir*1.3846).rgb*0.3162;\n" +
+            "  s+=texture(uTex,vUV+uDir*3.2308).rgb*0.0703;\n" +
+            "  s+=texture(uTex,vUV-uDir*3.2308).rgb*0.0703;\n" +
+            "  oc=vec4(s,1.0);\n" +
+            "}\n";
+
+    static final String FS_POST = "#version 300 es\n" + GLSL_COMMON + GLSL_COMMON +
+            "in vec2 vUV;\n" +
+            "uniform sampler2D uTex,uBloom;\n" +
+            "uniform float uExpo,uBloomAmt,uBlur,uVig,uGrain,uSat;\n" +
+            "uniform vec3 uSunScreen;\n" +
+            "out vec4 oc;\n" +
+            "void main(){\n" +
+            "  vec2 dir=(vUV-vec2(0.5))*uBlur;\n" +
+            "  vec3 c=vec3(0.0);\n" +
+            "  float wsum=0.0;\n" +
+            "  for(int i=0;i<7;i++){\n" +
+            "    float t=float(i)/6.0;\n" +
+            "    float w=1.0-t*0.65;\n" +
+            "    c+=texture(uTex,vUV-dir*t).rgb*w;\n" +
+            "    wsum+=w;\n" +
+            "  }\n" +
+            "  c/=wsum;\n" +
+            "  c+=texture(uBloom,vUV).rgb*uBloomAmt;\n" +
+            "  // شعلة عدسة من موضع الشمس على الشاشة\n" +
+            "  if(uSunScreen.z>0.001){\n" +
+            "    vec2 asp=vec2(1.0);\n" +
+            "    vec2 d=(vUV-uSunScreen.xy);\n" +
+            "    float r=length(d);\n" +
+            "    float halo=exp(-r*9.0)*0.55+exp(-r*2.4)*0.16;\n" +
+            "    c+=uSunScreen.z*uSunScreen.z*(vec3(1.0,0.72,0.44)*halo);\n" +
+            "    vec2 g=-d*1.7;\n" +
+            "    float gr=length(vUV-(uSunScreen.xy+g));\n" +
+            "    c+=uSunScreen.z*vec3(0.55,0.75,1.0)*exp(-gr*26.0)*0.10;\n" +
+            "    vec2 g2=-d*2.9;\n" +
+            "    float gr2=length(vUV-(uSunScreen.xy+g2));\n" +
+            "    c+=uSunScreen.z*vec3(1.0,0.55,0.35)*exp(-gr2*34.0)*0.07;\n" +
+            "  }\n" +
+            "  c*=uExpo;\n" +
+            "  c=aces(c);\n" +
+            "  float l=dot(c,vec3(0.299,0.587,0.114));\n" +
+            "  c=mix(vec3(l),c,uSat);\n" +
+            "  c=mix(c,c*vec3(1.04,1.00,0.95),0.6);              // تدرّج دافئ\n" +
+            "  vec2 vv=(vUV-0.5)*2.0;\n" +
+            "  float vig=1.0-dot(vv,vv)*uVig;\n" +
+            "  c*=clamp(vig,0.0,1.0);\n" +
+            "  float g=fract(sin(dot(vUV*vec2(1234.5,7654.3),vec2(12.9898,78.233)))*43758.5453);\n" +
+            "  c+=(g-0.5)*uGrain;\n" +
+            "  oc=vec4(pow(max(c,0.0),vec3(1.0/2.2)),1.0);\n" +
+            "}\n";
 
     /** تصدير الشيدرات الحقيقية لاختبارها في WebGL (مرآة مطابقة لما يعمل على الجهاز). */
     public static String shaderBundle() {
@@ -514,6 +663,11 @@ public class Renderer implements GLSurfaceView.Renderer {
         cuAlpha = GLES30.glGetUniformLocation(progCar, "uAlpha");
         cuCutoff = GLES30.glGetUniformLocation(progCar, "uCutoff");
         cuEmis = GLES30.glGetUniformLocation(progCar, "uEmis");
+        cuSky = GLES30.glGetUniformLocation(progCar, "uSky");
+        cuPaint = GLES30.glGetUniformLocation(progCar, "uPaint");
+        cuPaintOn = GLES30.glGetUniformLocation(progCar, "uPaintOn");
+        cuClear = GLES30.glGetUniformLocation(progCar, "uClear");
+        cuEmisK = GLES30.glGetUniformLocation(progCar, "uEmisK");
 
         progSoft = compile(VS_SOFT, FS_SOFT);
         soProj = GLES30.glGetUniformLocation(progSoft, "uProj");
@@ -558,6 +712,8 @@ public class Renderer implements GLSurfaceView.Renderer {
         tuTD = GLES30.glGetUniformLocation(progTerr, "uTD");
         tuTE = GLES30.glGetUniformLocation(progTerr, "uTE");
         tuTF = GLES30.glGetUniformLocation(progTerr, "uTF");
+        tuTG = GLES30.glGetUniformLocation(progTerr, "uTG");
+        tuTH = GLES30.glGetUniformLocation(progTerr, "uTH");
 
         if (assets != null) loadWorldAssets();
         buildWorld();
@@ -577,6 +733,178 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glGenBuffers(1, b, 0); softVbo = b[0];
         softBuf = ByteBuffer.allocateDirect(softCapVerts * 9 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
         if (assets != null) buildVegetation();
+
+        // ===== 3.0: برامج الماء وما بعد المعالجة =====
+        progWater = compile(VS_WATER, FS_WATER);
+        wProj = GLES30.glGetUniformLocation(progWater, "uProj");
+        wView = GLES30.glGetUniformLocation(progWater, "uView");
+        wSky = GLES30.glGetUniformLocation(progWater, "uSky");
+        wShore = GLES30.glGetUniformLocation(progWater, "uShore");
+        wShoreHalf = GLES30.glGetUniformLocation(progWater, "uShoreHalf");
+        wDeep = GLES30.glGetUniformLocation(progWater, "uDeepC");
+        wShallow = GLES30.glGetUniformLocation(progWater, "uShallowC");
+        progBright = compile(VS_POST, FS_BRIGHT);
+        brTex = GLES30.glGetUniformLocation(progBright, "uTex");
+        brThresh = GLES30.glGetUniformLocation(progBright, "uThresh");
+        progBlur = compile(VS_POST, FS_BLUR);
+        blTex = GLES30.glGetUniformLocation(progBlur, "uTex");
+        blDir = GLES30.glGetUniformLocation(progBlur, "uDir");
+        progPost = compile(VS_POST, FS_POST);
+        poTex = GLES30.glGetUniformLocation(progPost, "uTex");
+        poBloom = GLES30.glGetUniformLocation(progPost, "uBloom");
+        poExpo = GLES30.glGetUniformLocation(progPost, "uExpo");
+        poBloomAmt = GLES30.glGetUniformLocation(progPost, "uBloomAmt");
+        poBlur = GLES30.glGetUniformLocation(progPost, "uBlur");
+        poVig = GLES30.glGetUniformLocation(progPost, "uVig");
+        poGrain = GLES30.glGetUniformLocation(progPost, "uGrain");
+        poSat = GLES30.glGetUniformLocation(progPost, "uSat");
+        poSunScreen = GLES30.glGetUniformLocation(progPost, "uSunScreen");
+        buildWater();
+        buildShoreTex();
+        createFBOs(wpx, hpx);
+    }
+
+    /** مربّع بحر ضخم عند y=0 (يغطيه التضاريس داخل البر) + أمواج في الشيدر. */
+    void buildWater() {
+        float R = 3900f;
+        float[] v = {-R, -R, R, -R, R, R, -R, -R, R, R, -R, R};
+        java.nio.FloatBuffer fb = ByteBuffer.allocateDirect(v.length * 4)
+                .order(ByteOrder.nativeOrder()).asFloatBuffer();
+        fb.put(v).position(0);
+        int[] b = new int[1];
+        GLES30.glGenBuffers(1, b, 0); waterVbo = b[0];
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, waterVbo);
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, v.length * 4, fb, GLES30.GL_STATIC_DRAW);
+        int[] va = new int[1];
+        GLES30.glGenVertexArrays(1, va, 0); waterVao = va[0];
+        GLES30.glBindVertexArray(waterVao);
+        GLES30.glEnableVertexAttribArray(0);
+        GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 8, 0);
+        GLES30.glBindVertexArray(0);
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0);
+    }
+
+    /** نسيج أعماق الماء: ارتفاع التضاريس مُرمَّزاً (‑24 … +46 م) لحساب الشاطئ والزبد. */
+    void buildShoreTex() {
+        if (terrNear == null) return;
+        try {
+            int N = 512;
+            byte[] px = new byte[N * N];
+            for (int j = 0; j < N; j++) {
+                for (int i = 0; i < N; i++) {
+                    float h = terrNear.heightAt(terrNear.minX + (i + 0.5f) / N * (terrNear.n - 1) * terrNear.step,
+                            terrNear.minZ + (j + 0.5f) / N * (terrNear.n - 1) * terrNear.step);
+                    float v = (h + 24f) / 70f;
+                    px[j * N + i] = (byte) (int) (Core.clamp(v, 0f, 1f) * 255f);
+                }
+            }
+            ByteBuffer bb = ByteBuffer.allocateDirect(px.length).order(ByteOrder.nativeOrder());
+            bb.put(px).position(0);
+            int[] t = new int[1];
+            GLES30.glGenTextures(1, t, 0); texShore = t[0];
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texShore);
+            GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_R8, N, N, 0,
+                    GLES30.GL_RED, GLES30.GL_UNSIGNED_BYTE, bb);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE);
+        } catch (Throwable ignored) { }
+    }
+
+    /** FBO الإضاءة العالية (RGBA16F) + نصفتا بلوم بدقة الربع. */
+    void createFBOs(int w, int h) {
+        if (w <= 0 || h <= 0) return;
+        releaseFBOs();
+        int[] o = new int[1];
+        GLES30.glGenFramebuffers(1, o, 0); hdrFbo = o[0];
+        GLES30.glGenTextures(1, o, 0); hdrColor = o[0];
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hdrColor);
+        GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F, w, h, 0,
+                GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, null);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE);
+        int[] rb = new int[1];
+        GLES30.glGenRenderbuffers(1, rb, 0); hdrDepth = rb[0];
+        GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, hdrDepth);
+        GLES30.glRenderbufferStorage(GLES30.GL_RENDERBUFFER, GLES30.GL_DEPTH_COMPONENT24, w, h);
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, hdrFbo);
+        GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                GLES30.GL_TEXTURE_2D, hdrColor, 0);
+        GLES30.glFramebufferRenderbuffer(GLES30.GL_FRAMEBUFFER, GLES30.GL_DEPTH_ATTACHMENT,
+                GLES30.GL_RENDERBUFFER, hdrDepth);
+        int stF = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER);
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+        if (stF != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+            // احتياط: RGBA8 لو الجهاز لا يدعم 16F
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hdrColor);
+            GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, w, h, 0,
+                    GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null);
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, hdrFbo);
+            GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                    GLES30.GL_TEXTURE_2D, hdrColor, 0);
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+        }
+        int bw = Math.max(2, w / 4), bh = Math.max(2, h / 4);
+        int[] texs = new int[2], fbs = new int[2];
+        GLES30.glGenTextures(2, texs, 0);
+        GLES30.glGenFramebuffers(2, fbs, 0);
+        bloomTexA = texs[0]; bloomTexB = texs[1];
+        bloomFboA = fbs[0]; bloomFboB = fbs[1];
+        for (int i = 0; i < 2; i++) {
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texs[i]);
+            GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, bw, bh, 0,
+                    GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE);
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbs[i]);
+            GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                    GLES30.GL_TEXTURE_2D, texs[i], 0);
+        }
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+        GLES30.glViewport(0, 0, w, h);
+    }
+
+    void releaseFBOs() {
+        if (hdrFbo != 0) { int[] a = {hdrFbo}; GLES30.glDeleteFramebuffers(1, a, 0); hdrFbo = 0; }
+        if (hdrColor != 0) { int[] a = {hdrColor}; GLES30.glDeleteTextures(1, a, 0); hdrColor = 0; }
+        if (hdrDepth != 0) { int[] a = {hdrDepth}; GLES30.glDeleteRenderbuffers(1, a, 0); hdrDepth = 0; }
+        if (bloomFboA != 0) { int[] a = {bloomFboA, bloomFboB}; GLES30.glDeleteFramebuffers(2, a, 0); bloomFboA = bloomFboB = 0; }
+        if (bloomTexA != 0) { int[] a = {bloomTexA, bloomTexB}; GLES30.glDeleteTextures(2, a, 0); bloomTexA = bloomTexB = 0; }
+    }
+
+    /** موضع أي يونيفورم في البرنامج الحالي (مع تخزين مؤقت). */
+    int uni(String name) {
+        String k = curProg + ":" + name;
+        Integer v = uniCache.get(k);
+        if (v == null) {
+            v = GLES30.glGetUniformLocation(curProg, name);
+            uniCache.put(k, v);
+        }
+        return v;
+    }
+
+    void use(int prog) {
+        if (prog == 0) return;
+        GLES30.glUseProgram(prog);
+        curProg = prog;
+    }
+
+    /** يونيفورمات مشتركة لكل الشيدرات (سماء/شمس/ضباب/كاميرا). */
+    void setCommon() {
+        GLES30.glUniform3f(uni("uSun"), SUN[0], SUN[1], SUN[2]);
+        GLES30.glUniform3f(uni("uSunC"), SUNC[0], SUNC[1], SUNC[2]);
+        GLES30.glUniform3f(uni("uSkyC"), SKYC[0], SKYC[1], SKYC[2]);
+        GLES30.glUniform3f(uni("uHazeC"), HAZE[0], HAZE[1], HAZE[2]);
+        GLES30.glUniform1f(uni("uFogD"), FOGDENS);
+        GLES30.glUniform1f(uni("uTime"), timeSec);
+        if (game != null) GLES30.glUniform3f(uni("uCam"), game.cam[0], game.cam[1], game.cam[2]);
+        GLES30.glUniformMatrix4fv(uni("uProj"), 1, false, proj, 0);
+        GLES30.glUniformMatrix4fv(uni("uView"), 1, false, view, 0);
     }
 
     /** يُحمّل التضاريس الحقيقية والنُسخ الحقيقية من الأصول. */
@@ -586,8 +914,16 @@ public class Renderer implements GLSurfaceView.Renderer {
         texRockA = loadTex("world/tex/rock_albedo.jpg", true);
         texRockN = loadTex("world/tex/rock_normal.jpg", false);
         texRoadA = loadTex("world/tex/road_albedo.jpg", true);
+        texSandA = loadTex("world/tex/sand_albedo.jpg", true);
+        texSandN = loadTex("world/tex/sand_normal.jpg", false);
         texRoadN = loadTex("world/tex/road_normal.jpg", false);
         texSky = loadTex("world/tex/sky.jpg", true);
+        if (texSky != 0) {
+            // بدون MIP: يمنع خط التماس الرأسي على حدود u=0/1 في السماء متساوية الأبعاد
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texSky);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0);
+        }
 
         terrNear = Terrain.load(assets, "world/heightmap.bin", 56, 0f);
         terrFar = Terrain.load(assets, "world/heightmap_far.bin", 80, -2.5f);
@@ -725,6 +1061,7 @@ public class Renderer implements GLSurfaceView.Renderer {
     @Override public void onSurfaceChanged(GL10 gl, int w, int h) {
         wpx = w; hpx = h;
         GLES30.glViewport(0, 0, w, h);
+        createFBOs(w, h);
         float aspect = (float) w / Math.max(1, h);
         Matrix.perspectiveM(proj, 0, 62f, aspect, 0.25f, 4200f);
     }
@@ -766,8 +1103,9 @@ public class Renderer implements GLSurfaceView.Renderer {
 
         // ---- حاجز معدني حقيقي (W-beam) + أعمدة — بدل الكتل الحمراء/البيضاء
         {
-            float[] steel = {0.56f, 0.575f, 0.60f};
-            float[] post = {0.30f, 0.31f, 0.33f};
+            // فولاذ صدئ متآكل قليلاً + أعمدة خشب/معدن
+            float[] steel = {0.430f, 0.425f, 0.408f};
+            float[] rust = {0.352f, 0.212f, 0.132f};
             float o = t.wall - 0.45f;
             for (int sgn = -1; sgn <= 1; sgn += 2) {
                 float off = o * sgn;
@@ -777,9 +1115,15 @@ public class Renderer implements GLSurfaceView.Renderer {
                     float bx = t.PX[j] + t.NX[j] * off, bz = t.PZ[j] + t.NZ[j] * off;
                     float ay = t.PY[i] - 0.10f, by = t.PY[j] - 0.10f;
                     // حزام معدني بارتفاع 34 سم وثلاث طبقات (يعطي انعكاساً جانبياً)
+                    float rw = hash2(i * 7, sgn * 13);          // نسبة الصدأ على هذا المقطع
+                    float dirt = 0.72f + hash2(i * 3 + 5, sgn) * 0.42f;
                     for (int k = 0; k < 3; k++) {
                         float h0 = 0.42f + k * 0.115f, h1 = h0 + 0.105f;
-                        float[] c2 = (k == 1) ? new float[]{steel[0] * 0.86f, steel[1] * 0.86f, steel[2] * 0.88f} : steel;
+                        float[] c2 = {
+                                (steel[0] * dirt) * (1f - rw * 0.55f) + rust[0] * rw * 0.55f,
+                                (steel[1] * dirt) * (1f - rw * 0.55f) + rust[1] * rw * 0.55f,
+                                (steel[2] * dirt) * (1f - rw * 0.55f) + rust[2] * rw * 0.55f};
+                        if (k == 1) { c2[0] *= 0.86f; c2[1] *= 0.86f; c2[2] *= 0.90f; }
                         float[] p0 = {ax, ay + h0, az}, p1 = {bx, by + h0, bz};
                         float[] p2 = {bx, by + h1, bz}, p3 = {ax, ay + h1, az};
                         mb.quad(p0, p1, p2, p3, c2);
@@ -788,6 +1132,9 @@ public class Renderer implements GLSurfaceView.Renderer {
                 // أعمدة كل 4 أمتار
                 for (int i = 0; i < t.N; i += 2) {
                     float yaw = (float) Math.atan2(t.TX[i], t.TZ[i]);
+                    boolean wood = hash2(i * 11 + 3, sgn * 7) > 0.55f;
+                    float[] post = wood ? new float[]{0.245f, 0.170f, 0.108f}
+                            : new float[]{0.255f, 0.250f, 0.245f};
                     mb.boxRot(t.PX[i] + t.NX[i] * off, t.PY[i] + 0.30f, t.PZ[i] + t.NZ[i] * off,
                             0.12f, 0.82f, 0.16f, yaw, post);
                 }
@@ -879,7 +1226,7 @@ public class Renderer implements GLSurfaceView.Renderer {
         for (int i = 0; i < segs; i++) {
             double a0 = Math.PI * 2 * i / segs, a1 = Math.PI * 2 * (i + 1) / segs;
             float h = 180f + 320f * (float) Math.abs(Math.sin(i * 0.7) * Math.cos(i * 0.31) * Math.sin(i * 0.13 + 1.7));
-            float[] c = {0.255f, 0.300f, 0.255f};
+            float[] c = {0.360f, 0.245f, 0.180f};
             float x0 = (float) Math.cos(a0) * R0, z0 = (float) Math.sin(a0) * R0;
             float x1 = (float) Math.cos(a1) * R0, z1 = (float) Math.sin(a1) * R0;
             float x0b = (float) Math.cos(a0) * R1, z0b = (float) Math.sin(a0) * R1;
@@ -1025,6 +1372,14 @@ public class Renderer implements GLSurfaceView.Renderer {
     }
 
     void draw(float[] cam, float[] target, float fov) {
+        timeSec += game != null ? (float) Math.min(game.lastDt, 0.05f) : 0.016f;
+        if (game != null) speedBlur = game.speedBlur;
+        // نحوّل المشهد كاملاً إلى FBO إضاءة عالية (HDR) ثم نمرّره بمعالجة لاحقة
+        if (hdrFbo != 0) {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, hdrFbo);
+            GLES30.glViewport(0, 0, wpx, hpx);
+        }
+        GLES30.glClearColor(0f, 0f, 0f, 1f);
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT | GLES30.GL_DEPTH_BUFFER_BIT);
 
         // مصفوفة العرض
@@ -1037,7 +1392,7 @@ public class Renderer implements GLSurfaceView.Renderer {
         // السماء (HDRI حقيقية من جبال الألب)
         GLES30.glDisable(GLES30.GL_DEPTH_TEST);
         GLES30.glDepthMask(false);
-        GLES30.glUseProgram(progSky);
+        use(progSky); setCommon();
         Matrix.multiplyMM(tmp, 0, proj, 0, view, 0);
         invertM(tmp, invVP);
         GLES30.glUniformMatrix4fv(suInvVP, 1, false, invVP, 0);
@@ -1055,9 +1410,11 @@ public class Renderer implements GLSurfaceView.Renderer {
 
         // ---- التضاريس الحقيقية + الأسفلت الحقيقي
         drawTerrain(cam, frustum);
+        drawWater();
         drawVegetation(cam);
 
-        GLES30.glUseProgram(progMain);
+        use(progMain);
+        setCommon();
         GLES30.glUniformMatrix4fv(uProj, 1, false, proj, 0);
         GLES30.glUniformMatrix4fv(uView, 1, false, view, 0);
         GLES30.glUniform3f(uSun, SUN[0], SUN[1], SUN[2]);
@@ -1075,12 +1432,123 @@ public class Renderer implements GLSurfaceView.Renderer {
         drawSkids();
         // ظلال + دخان + سيارات
         drawCarsAndFx();
+
+        // اتجاه النظر لشعلة العدسة
+        float[] fwd = {target[0] - cam[0], target[1] - cam[1], target[2] - cam[2]};
+        float fl = (float) Math.sqrt(fwd[0] * fwd[0] + fwd[1] * fwd[1] + fwd[2] * fwd[2]);
+        if (fl > 1e-4f) { fwd[0] /= fl; fwd[1] /= fl; fwd[2] /= fl; }
+        updateSunScreen(cam, fwd);
+
+        // ===== ما بعد المعالجة: بلوم + ACES + شعلة عدسة + ضباب حركة + فينييت =====
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+        GLES30.glViewport(0, 0, wpx, hpx);
+        postProcess();
+    }
+
+    /** البحر: مربّع واحد عند y=0، الأمواج والانعكاس والزبد في الشيدر. */
+    void drawWater() {
+        if (progWater == 0 || texSky == 0) return;
+        GLES30.glDisable(GLES30.GL_BLEND);
+        GLES30.glDepthMask(true);
+        use(progWater);
+        setCommon();
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texSky);
+        GLES30.glUniform1i(wSky, 0);
+        if (texShore != 0) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texShore);
+            GLES30.glUniform1i(wShore, 1);
+        }
+        GLES30.glUniform1f(wShoreHalf, 945f);
+        GLES30.glUniform3f(wDeep, 0.020f, 0.075f, 0.115f);
+        GLES30.glUniform3f(wShallow, 0.085f, 0.330f, 0.340f);
+        GLES30.glBindVertexArray(waterVao);
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 6);
+        GLES30.glBindVertexArray(0);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+    }
+
+    /** المسار الكامل: سطوع → تمويه أفقي/عمودي → تركيب ACES على الشاشة. */
+    void postProcess() {
+        if (progPost == 0 || bloomTexA == 0) return;
+        int bw = Math.max(2, wpx / 4), bh = Math.max(2, hpx / 4);
+        GLES30.glDisable(GLES30.GL_DEPTH_TEST);
+        GLES30.glDisable(GLES30.GL_BLEND);
+        GLES30.glBindVertexArray(0);
+        // 1) استخراج المناطق الساطعة
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, bloomFboA);
+        GLES30.glViewport(0, 0, bw, bh);
+        use(progBright);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hdrColor);
+        GLES30.glUniform1i(brTex, 0);
+        GLES30.glUniform1f(brThresh, bloomThresh);
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+        // 2) تمويه قابل للفصل (أفقي ثم عمودي)
+        use(progBlur);
+        GLES30.glUniform1i(blTex, 0);
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, bloomFboB);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, bloomTexA);
+        GLES30.glUniform2f(blDir, 1.0f / bw, 0f);
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, bloomFboA);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, bloomTexB);
+        GLES30.glUniform2f(blDir, 0f, 1.0f / bh);
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+        // 3) التركيب النهائي
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+        GLES30.glViewport(0, 0, wpx, hpx);
+        use(progPost);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hdrColor);
+        GLES30.glUniform1i(poTex, 0);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE1);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, bloomTexA);
+        GLES30.glUniform1i(poBloom, 1);
+        GLES30.glUniform1f(poExpo, EXPOSURE);
+        GLES30.glUniform1f(poBloomAmt, BLOOM_AMT);
+        GLES30.glUniform1f(poBlur, speedBlur);
+        GLES30.glUniform1f(poVig, 0.42f);
+        GLES30.glUniform1f(poGrain, 0.012f);
+        GLES30.glUniform1f(poSat, 1.10f);
+        GLES30.glUniform3f(poSunScreen, sunScreen[0], sunScreen[1], sunScreen[2]);
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST);
+    }
+
+    /** يحسب موضع الشمس على الشاشة (لشعلة العدسة) ومدى قوة البلوم/التمويه الحراري. */
+    void updateSunScreen(float[] cam, float[] fwd) {
+        sunScreen[2] = 0f;
+        float l = (float) Math.sqrt(SUN[0] * SUN[0] + SUN[1] * SUN[1] + SUN[2] * SUN[2]);
+        float sx = SUN[0] / l, sy = SUN[1] / l, sz = SUN[2] / l;
+        float fx = fwd[0], fy = fwd[1], fz = fwd[2];
+        float d = sx * fx + sy * fy + sz * fz;
+        if (d <= 0.05f) return;
+        // إسقاط تقريبي كافٍ للشعلة
+        float rx = -fz, rz = fx;
+        float rl = (float) Math.hypot(rx, rz);
+        if (rl < 1e-4f) { rx = 1; rz = 0; rl = 1; }
+        rx /= rl; rz /= rl;
+        float ux = sy * rz * 0 - 0, uy = 1;   // up تقريبي
+        float px = sx * rx + sz * rz;
+        float py = sy;
+        float aspect = (float) wpx / Math.max(1, hpx);
+        float tanH = (float) Math.tan(Math.toRadians(game.fov) * 0.5);
+        float sxp = px / (tanH * aspect * Math.max(d, 0.15f));
+        float syp = py / (tanH * Math.max(d, 0.15f));
+        float vig = Core.clamp(1.0f - Math.max(Math.abs(sxp), Math.abs(syp)) * 0.75f, 0f, 1f);
+        sunScreen[0] = 0.5f + sxp * 0.5f;
+        sunScreen[1] = 0.5f + syp * 0.5f;
+        sunScreen[2] = Core.clamp(d * 1.25f, 0f, 1f) * vig;
     }
 
     /** يرسم التضاريس الحقيقية (قريبة + بعيدة) ثم سطح الأسفلت الحقيقي. */
     void drawTerrain(float[] cam, float[] fr) {
         if (progTerr == 0) return;
-        GLES30.glUseProgram(progTerr);
+        use(progTerr);
+        setCommon();
         GLES30.glUniformMatrix4fv(tuProj, 1, false, proj, 0);
         GLES30.glUniformMatrix4fv(tuView, 1, false, view, 0);
         GLES30.glUniform3f(tuSun, SUN[0], SUN[1], SUN[2]);
@@ -1110,9 +1578,10 @@ public class Renderer implements GLSurfaceView.Renderer {
     }
 
     void bindTerrTex() {
-        int[] ids = {texGroundA, texGroundN, texRockA, texRockN, texRoadA, texRoadN};
-        int[] loc = {tuTA, tuTB, tuTC, tuTD, tuTE, tuTF};
-        for (int i = 0; i < 6; i++) {
+        int[] ids = {texGroundA, texGroundN, texRockA, texRockN, texRoadA, texRoadN,
+                texSandA != 0 ? texSandA : texGroundA, texSandN != 0 ? texSandN : texGroundN};
+        int[] loc = {tuTA, tuTB, tuTC, tuTD, tuTE, tuTF, tuTG, tuTH};
+        for (int i = 0; i < 8; i++) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + i);
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ids[i]);
             GLES30.glUniform1i(loc[i], i);
@@ -1154,7 +1623,7 @@ public class Renderer implements GLSurfaceView.Renderer {
 
     void drawSkids() {
         if (skidVbo == 0 || progSkid == 0 || skidWritten == 0) return;
-        GLES30.glUseProgram(progSkid);
+        use(progSkid); setCommon();
         GLES30.glUniformMatrix4fv(skProj, 1, false, proj, 0);
         GLES30.glUniformMatrix4fv(skView, 1, false, view, 0);
         GLES30.glUniform3f(skCam, game.cam[0], game.cam[1], game.cam[2]);
@@ -1217,20 +1686,67 @@ public class Renderer implements GLSurfaceView.Renderer {
         softN += 6;
     }
 
+    /** سحابة مواجِهة للكاميرا (غبار/دخان) — ليست مسطّحة على الأرض. */
+    void softBillboard(float cx, float cy, float cz, float rad, float r, float g, float b, float a) {
+        if (softN + 6 > softCapVerts) return;
+        float[] cm = game != null ? game.cam : camArr;
+        float vx = cx - cm[0], vy = cy - cm[1], vz = cz - cm[2];
+        float vl = (float) Math.sqrt(vx * vx + vy * vy + vz * vz);
+        if (vl < 1e-3f) return;
+        vx /= vl; vy /= vl; vz /= vl;
+        // يمين = v × up
+        float ux = 0f, uy = 1f, uz = 0f;
+        float rx = vy * uz - vz * uy, ry = vz * ux - vx * uz, rz = vx * uy - vy * ux;
+        float rl = (float) Math.sqrt(rx * rx + ry * ry + rz * rz);
+        if (rl < 1e-4f) { rx = 1f; ry = 0f; rz = 0f; rl = 1f; }
+        rx /= rl; ry /= rl; rz /= rl;
+        float upx = ry * vz - rz * vy, upy = rz * vx - rx * vz, upz = rx * vy - ry * vx;
+        float[] px = {cx - rx * rad - upx * rad, cx + rx * rad - upx * rad,
+                cx + rx * rad + upx * rad, cx - rx * rad + upx * rad};
+        float[] py = {cy - ry * rad - upy * rad, cy + ry * rad - upy * rad,
+                cy + ry * rad + upy * rad, cy - ry * rad + upy * rad};
+        float[] pz = {cz - rz * rad - upz * rad, cz + rz * rad - upz * rad,
+                cz + rz * rad + upz * rad, cz - rz * rad + upz * rad};
+        int[] order = {0, 1, 2, 0, 2, 3};
+        float[] uu = {0f, 1f, 1f, 0f, 1f, 0f};
+        float[] vv = {1f, 1f, 0f, 1f, 0f, 0f};
+        for (int i = 0; i < 6; i++) {
+            int k = order[i];
+            softBuf.put(px[k]); softBuf.put(py[k]); softBuf.put(pz[k]);
+            softBuf.put(uu[i]); softBuf.put(vv[i]);
+            softBuf.put(r); softBuf.put(g); softBuf.put(b); softBuf.put(a);
+        }
+        softN += 6;
+    }
+
     /** يرسم كل الظلال الناعمة — يُستدعى قبل السيارات. */
     void drawShadows() {
         if (progSoft == 0 || game.player == null) return;
         softBuf.clear();
         softN = 0;
-        float sunY = Math.max(0.25f, SUN[1]);
+        // ظل طويل ناعم باتجاه الشمس المنخفضة (10°): 4 طبقات متلاشية
+        float sunY = Math.max(0.10f, SUN[1]);
+        float len = Math.min(8.0f, 1.25f / sunY);
+        float dx0 = -SUN[0], dz0 = -SUN[2];
+        float dl = (float) Math.sqrt(dx0 * dx0 + dz0 * dz0);
+        if (dl < 1e-4f) { dx0 = 1; dz0 = 0; dl = 1; }
+        dx0 /= dl; dz0 /= dl;
+        float shadowYaw = (float) Math.atan2(dx0, dz0);
         for (Core.Car c : game.cars) {
-            float dxs = -SUN[0] / sunY * 0.75f, dzs = -SUN[2] / sunY * 0.75f;
-            float y = c.y + 0.045f;
-            // ظل مزدوج: نواة داكنة + هالة أوسع = انتقال ناعم واقعي
-            softQuad(c.x + dxs * 0.5f, y, c.z + dzs * 0.5f, 1.55f, 2.9f, c.h, 0.02f, 0.02f, 0.03f, 0.72f);
-            softQuad(c.x + dxs * 0.9f, y - 0.012f, c.z + dzs * 0.9f, 2.15f, 3.9f, c.h, 0.03f, 0.03f, 0.04f, 0.34f);
+            float y = c.y + 0.035f;
+            // نواة ملامسة داكنة تحت الهيكل
+            softQuad(c.x, y, c.z, 1.35f, 2.55f, c.h, 0.012f, 0.012f, 0.018f, 0.80f);
+            for (int k = 0; k < 4; k++) {
+                float t = (k + 0.5f) / 4f;
+                float ox = c.x + dx0 * len * t, oz = c.z + dz0 * len * t;
+                float rx = 1.30f + t * 1.05f;
+                float rz = len * 0.16f * (1f + t * 0.45f);
+                float a = 0.46f * (1f - t * 0.82f);
+                softQuad(ox, y - 0.004f - k * 0.002f, oz, rx, rz, shadowYaw,
+                        0.02f, 0.02f, 0.03f, a);
+            }
         }
-        flushSoft(true);
+        flushSoft(false);
     }
 
     /** يرسم السائق المجسّم داخل كل سيارة قريبة (يدان على المقود، قدمان على الدواسات). */
@@ -1283,10 +1799,18 @@ public class Renderer implements GLSurfaceView.Renderer {
         softN = 0;
         for (int i = 0; i < game.smokeN; i++) {
             float[] sm = game.smoke[i];
-            float sz = sm[6] * (0.6f + sm[5] * 1.4f) * 1.6f;
-            float a = Math.max(0f, 1f - sm[5]) * 0.42f;
+            float life = sm[8] > 0.001f ? sm[5] / sm[8] : 1f;   // 0..1
+            float sz = sm[6] * (0.45f + life * 2.15f);
+            float a = Math.max(0f, 1f - life) * Math.max(0f, 1f - life) * 0.50f;
             float gg = sm[7];
-            softQuad(sm[0], sm[1], sm[2], sz, sz, 0f, gg, gg * 0.98f, gg * 0.96f, a);
+            if (gg < 0.60f) {
+                // غبار رمل صحراوي دافئ
+                softBillboard(sm[0], sm[1], sm[2], sz, 0.66f * sm[7] * 1.35f,
+                        0.54f * sm[7] * 1.30f, 0.39f * sm[7] * 1.22f, a);
+            } else {
+                // دخان إطارات رمادي فاتح
+                softBillboard(sm[0], sm[1], sm[2], sz, gg * 1.02f, gg * 1.02f, gg, a * 0.9f);
+            }
         }
         flushSoft(false);
     }
@@ -1294,7 +1818,7 @@ public class Renderer implements GLSurfaceView.Renderer {
     void flushSoft(boolean depthWrite) {
         if (softN == 0) return;
         softBuf.position(0);
-        GLES30.glUseProgram(progSoft);
+        use(progSoft); setCommon();
         GLES30.glUniformMatrix4fv(soProj, 1, false, proj, 0);
         GLES30.glUniformMatrix4fv(soView, 1, false, view, 0);
         GLES30.glUniform3f(soCam, game.cam[0], game.cam[1], game.cam[2]);
@@ -1340,7 +1864,7 @@ public class Renderer implements GLSurfaceView.Renderer {
     /** يزرع غابات الصنوبر الحقيقية على سفوح الوادي (قريبة + بعيدة) بعيداً عن الأسفلت. */
     void buildVegetation() {
         if (terrNear == null) return;
-        texVeg = loadTex("world/tex/tree_pine.png", true);
+        texVeg = loadTex("world/tex/veg_atlas.png", true);
         if (texVeg == 0) return;
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texVeg);
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE);
@@ -1361,7 +1885,7 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vegVbo);
         GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, nf * 4, fb, GLES30.GL_STATIC_DRAW);
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0);
-        modelStatus += ("شجر " + planted + " · ");
+        modelStatus += ("نبات صحراوي " + planted + " · ");
     }
 
     int plant(java.util.ArrayList<Float> buf, Terrain terr, float step, float half, int stride, float scale) {
@@ -1372,7 +1896,7 @@ public class Renderer implements GLSurfaceView.Renderer {
                 float jx = x + (hash2(ix, iz) - 0.5f) * step * 0.95f;
                 float jz = z + (hash2(ix + 977, iz - 331) - 0.5f) * step * 0.95f;
                 float forest = vnoise(jx / 210f, jz / 210f) * 0.65f + vnoise(jx / 70f, jz / 70f) * 0.35f;
-                float dens = Core.clamp((forest - 0.34f) * 2.1f, 0f, 1f);
+                float dens = Core.clamp((forest - 0.40f) * 1.55f, 0f, 1f);
                 if (hash2(ix + 51, iz + 17) > dens * 0.92f) continue;
                 float y = terr.heightAt(jx, jz);
                 if (Float.isNaN(y)) continue;
@@ -1390,12 +1914,28 @@ public class Renderer implements GLSurfaceView.Renderer {
                 float near = Math.max(15f, step * 0.9f);
                 if (dmin < near) continue;
                 if (dmin < near * 2f && hash2(ix - 91, iz + 44) > 0.45f) continue;
-                float hgt = (5.0f + hash2(ix * 3, iz * 7) * 8.5f) * scale;
-                hgt *= 0.85f + Math.min(0.35f, (dmin - near) / 220f);
-                float wid = hgt * 0.433f;
-                float tint = 0.80f + hash2(ix + 7, iz + 13) * 0.42f;
+                // ---- نوع النبات: 0 صبار، 1 أغاف، 2 شجيرة، 3 عشب جاف — داخل أطلس 2×2
+                float kindR = hash2(ix * 11, iz * 13);
+                int kind = kindR < 0.11f ? 0 : (kindR < 0.24f ? 1 : (kindR < 0.52f ? 2 : 3));
+                float hgt, wid;
+                if (kind == 0) {                    // ساجوارو
+                    hgt = (3.4f + hash2(ix * 3, iz * 7) * 5.2f) * scale;
+                    wid = hgt * 0.40f;
+                } else if (kind == 1) {             // أغاف
+                    hgt = (0.9f + hash2(ix * 3, iz * 7) * 1.1f) * scale;
+                    wid = hgt * 1.75f;
+                } else if (kind == 2) {             // شجيرة
+                    hgt = (0.7f + hash2(ix * 3, iz * 7) * 1.0f) * scale;
+                    wid = hgt * 1.45f;
+                } else {                            // عشب
+                    hgt = (0.35f + hash2(ix * 3, iz * 7) * 0.65f) * scale;
+                    wid = hgt * 1.15f;
+                }
+                float tint = 0.72f + hash2(ix + 7, iz + 13) * 0.50f;
                 float rot = hash2(ix - 5, iz + 29) * 6.2831f;
-                float by = y - 0.18f;
+                float by = y - 0.10f;
+                float cu0 = (kind == 1 || kind == 3) ? 0.5f : 0.0f;
+                float cv0 = (kind >= 2) ? 0.5f : 0.0f;
                 for (int k = 0; k < 3; k++) {
                     double ang = rot + k * Math.PI / 3.0;
                     float ax = (float) Math.cos(ang) * wid * 0.5f;
@@ -1403,8 +1943,8 @@ public class Renderer implements GLSurfaceView.Renderer {
                     float[] vx = {jx - ax, jx + ax, jx + ax, jx - ax, jx + ax, jx - ax};
                     float[] vy = {by, by, by + hgt, by, by + hgt, by + hgt};
                     float[] vz = {jz - az, jz + az, jz + az, jz - az, jz + az, jz - az};
-                    float[] tu = {0f, 1f, 1f, 0f, 1f, 0f};
-                    float[] tv = {1f, 1f, 0f, 1f, 0f, 0f};
+                    float[] tu = {cu0, cu0 + 0.5f, cu0 + 0.5f, cu0, cu0 + 0.5f, cu0};
+                    float[] tv = {cv0 + 0.5f, cv0 + 0.5f, cv0, cv0 + 0.5f, cv0, cv0};
                     for (int q = 0; q < 6; q++) {
                         buf.add(vx[q]); buf.add(vy[q]); buf.add(vz[q]);
                         buf.add(tu[q]); buf.add(tv[q]); buf.add(tint);
@@ -1418,7 +1958,8 @@ public class Renderer implements GLSurfaceView.Renderer {
 
     void drawVegetation(float[] cam) {
         if (vegVbo == 0 || texVeg == 0 || vegCount == 0) return;
-        GLES30.glUseProgram(progVeg);
+        use(progVeg);
+        setCommon();
         GLES30.glUniformMatrix4fv(veProj, 1, false, proj, 0);
         GLES30.glUniformMatrix4fv(veView, 1, false, view, 0);
         GLES30.glUniform3f(veSun, SUN[0], SUN[1], SUN[2]);
@@ -1447,7 +1988,7 @@ public class Renderer implements GLSurfaceView.Renderer {
         // --- السيارات
         List<Core.Car> list = cars;
         // (أ) النماذج الواقعية — تمريرة معتمة
-        GLES30.glUseProgram(progCar);
+        use(progCar); setCommon();
         GLES30.glUniformMatrix4fv(cuProj, 1, false, proj, 0);
         GLES30.glUniformMatrix4fv(cuView, 1, false, view, 0);
         GLES30.glUniform3f(cuSun, SUN[0], SUN[1], SUN[2]);
@@ -1455,6 +1996,11 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glUniform3f(cuFogC, FOG[0], FOG[1], FOG[2]);
         GLES30.glUniform1f(cuFogD, FOGDENS);
         GLES30.glUniform1f(cuAlpha, 1f);
+        if (texSky != 0) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texSky);
+            GLES30.glUniform1i(cuSky, 1);
+        }
         for (Core.Car c : list) {
             int ci = specIndex(c);
             if (gpu[ci] == null) continue;
@@ -1462,7 +2008,9 @@ public class Renderer implements GLSurfaceView.Renderer {
             float roll = Core.clamp(-c.ay * 0.006f, -0.09f, 0.09f);
             float pitch2 = Core.clamp(c.ax * 0.005f, -0.07f, 0.07f);
             bodyMatrix(model, c, roll, pitch2);
+            curCar = c;
             drawGltfCar(ci, c, model, 0);
+            curCar = null;
         }
         // (ب) الزجاج والشفاف
         GLES30.glEnable(GLES30.GL_BLEND);
@@ -1475,13 +2023,15 @@ public class Renderer implements GLSurfaceView.Renderer {
             float roll = Core.clamp(-c.ay * 0.006f, -0.09f, 0.09f);
             float pitch2 = Core.clamp(c.ax * 0.005f, -0.07f, 0.07f);
             bodyMatrix(model, c, roll, pitch2);
+            curCar = c;
             drawGltfCar(ci, c, model, 1);
+            curCar = null;
         }
         GLES30.glDepthMask(true);
         GLES30.glDisable(GLES30.GL_BLEND);
 
         // (ج) البديل الإجرائي للسيارات البعيدة أو إذا فشل تحميل النموذج
-        GLES30.glUseProgram(progMain);
+        use(progMain); setCommon();
         GLES30.glUniformMatrix4fv(uProj, 1, false, proj, 0);
         GLES30.glUniformMatrix4fv(uView, 1, false, view, 0);
         GLES30.glUniform3f(uSun, SUN[0], SUN[1], SUN[2]);
@@ -1696,7 +2246,36 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glUniform1f(cuMetal, mt == null ? 0.2f : mt.metallic);
         GLES30.glUniform1f(cuRough, mt == null ? 0.6f : mt.roughness);
         GLES30.glUniform1f(cuCutoff, mt == null ? 0f : (mt.alphaMode == 1 ? mt.alphaCutoff : 0f));
-        GLES30.glUniform3f(cuEmis, mt == null ? 0 : mt.emissive[0], mt == null ? 0 : mt.emissive[1], mt == null ? 0 : mt.emissive[2]);
+        String mn = mt == null || mt.name == null ? "" : mt.name;
+        boolean isPaint = mn.startsWith("Paint");
+        boolean isGlass = mn.startsWith("Glass") || mn.startsWith("Lens") || mn.startsWith("Screens");
+        boolean isLamp = mn.startsWith("Lamp_Red") || mn.startsWith("LED") || mn.startsWith("Lens_Red")
+                || mn.startsWith("Frit");
+        boolean isCarbon = mn.startsWith("Carbon") || mn.startsWith("Piano") || mn.startsWith("Mesh_Hex");
+        boolean clear = isPaint || isGlass;
+        GLES30.glUniform1f(cuClear, clear ? 1f : 0f);
+        GLES30.glUniform1f(cuEmisK, isLamp ? 1f : 0f);
+        float emisK = 0f;
+        float[] e = mt == null ? null : mt.emissive;
+        GLES30.glUniform3f(cuEmis, e == null ? 0f : e[0], e == null ? 0f : e[1], e == null ? 0f : e[2]);
+        // طلاء اللاعب: برتقالي معدني (clearcoat) — والخصوم يحتفظون بطلاء مجسماتهم
+        boolean playerPaint = isPaint && curCar != null && curCar.isPlayer;
+        GLES30.glUniform1f(cuPaintOn, playerPaint ? 1f : 0f);
+        GLES30.glUniform4f(cuPaint, PAINT[0], PAINT[1], PAINT[2], PAINT[3]);
+        if (isCarbon) {
+            GLES30.glUniform1f(cuMetal, 0.55f);
+            GLES30.glUniform1f(cuRough, 0.34f);
+            GLES30.glUniform4f(cuBase, 0.045f, 0.046f, 0.050f, 1f);
+            GLES30.glUniform1f(cuHasTex, 0f);
+        } else if (isPaint && !playerPaint) {
+            GLES30.glUniform1f(cuMetal, 0.62f);
+            GLES30.glUniform1f(cuRough, 0.26f);
+        } else if (isGlass) {
+            GLES30.glUniform1f(cuMetal, 0.10f);
+            GLES30.glUniform1f(cuRough, 0.06f);
+        } else if (isLamp) {
+            GLES30.glUniform1f(cuEmisK, 1f);
+        }
         if (hasTex) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, g.tex[img]);
