@@ -32,6 +32,19 @@ public class Game {
 
     float raceTime, countdown;
     float bestLap, lastLap, lapStart, vmax, driftBest;
+
+    /** حفظ الحالة إلى القرص وإنشاؤها (كان غير موجود قبل 3.2). */
+    void saveProgress() { Save.save(this); }
+
+    /** نص معلومات اللفّة/المركز للواجهة والاختبارات. */
+    String lapInfo() {
+        int lap = 1, pos = 1;
+        if (player != null) {
+            lap = Math.max(1, Math.min(laps, player.lap + 1));
+            for (Core.Car c : cars) if (!c.isPlayer && c.lapDist > player.lapDist) pos++;
+        }
+        return "LAP " + lap + "/" + laps + "  POS " + pos + "/" + Math.max(1, cars.size());
+    }
     float[] splits = new float[260];
     float[] bestSplits = null;
     int splitIdx = -1;
@@ -335,6 +348,13 @@ public class Game {
                 dx += (float) Math.sin(lastT * 37.1f) * shk;
                 dy += (float) Math.sin(lastT * 51.7f) * shk * 0.7f;
             }
+        }
+        // ===== 3.2: منع الكاميرا من اختراق الأرض (كان ممكناً على التلال والمنحدرات) =====
+        if (renderer != null && renderer.terrNear != null) {
+            float th = renderer.terrNear.heightAt(dx, dz);
+            if (!Float.isNaN(th) && dy < th + 0.42f) dy = th + 0.42f;      // الكاميرا نفسها
+            float th2 = renderer.terrNear.heightAt(tx, tz);
+            if (!Float.isNaN(th2) && ty < th2 + 0.10f) ty = th2 + 0.10f;   // نقطة النظر
         }
         // تعويض تأخر الكاميرا بالسرعة (ثبات بصري عند التسارع)
         if (camMode != 3) {

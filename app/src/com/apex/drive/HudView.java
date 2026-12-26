@@ -580,6 +580,23 @@ public class HudView extends View {
             text(c, n[i], rr2.centerX(), rr2.centerY() + 4 * dp, 9 * dp,
                     on[i] ? C_DARK : 0x88FFFFFF, tfNum, Paint.Align.CENTER);
         }
+
+        /* ===== ضرر المركبة الحقيقي (من التصادم) ===== */
+        float dmg = Core.clamp(pl.damageTotal, 0f, 1f);
+        RectF rD = new RectF(bx, by - 22 * dp, bx + 116 * dp, by - 6 * dp);
+        roundRect(c, rD, 4 * dp, 0x99101824, 0, 0);
+        ps.setColor(dmg < 0.33f ? 0xFF4CD07A : (dmg < 0.66f ? 0xFFF2C33D : 0xFFE05A4E));
+        c.drawRect(rD.left + 2 * dp, rD.top + 2 * dp, rD.left + 2 * dp + (rD.width() - 4 * dp) * dmg,
+                rD.bottom - 2 * dp, ps);
+        text(c, dmg < 0.01f ? "سليم" : ("ضرر " + Math.round(dmg * 100) + "%"),
+                rD.left + 6 * dp, rD.centerY() + 4 * dp, 9 * dp, 0xEEFFFFFF, tfBlack, Paint.Align.LEFT);
+        boolean anyLight = pl.lightBroken[0] || pl.lightBroken[1] || pl.lightBroken[2] || pl.lightBroken[3];
+        if (anyLight || pl.engineHealth < 0.95f) {
+            RectF rW = new RectF(rD.right + 6 * dp, rD.top, rD.right + 6 * dp + 84 * dp, rD.bottom);
+            roundRect(c, rW, 4 * dp, 0xAA4A1410, 0, 0);
+            String wtxt = anyLight ? "مصباح مكسور" : "محرك متضرر";
+            text(c, wtxt, rW.centerX(), rW.centerY() + 4 * dp, 9 * dp, 0xFFFFD7D0, tfBlack, Paint.Align.CENTER);
+        }
     }
 
     void pedal(Canvas c, RectF b, String label, boolean pressed, int col, float tk) {

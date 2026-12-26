@@ -833,9 +833,30 @@ public class Renderer implements GLSurfaceView.Renderer {
             "layout(location = 2) in vec2 aUV;\n" +
             "uniform mat4 uProj, uView, uModel;\n" +
             "uniform mat3 uNrmM;\n" +
+            "// انبعاجات ناتجة عن تصادم فعلي (مساحة الجسم): xyz المركز، w نصف القطر\n" +
+            "uniform vec4 uDent[8];\n" +
+            "uniform float uDentDepth[8];\n" +
+            "uniform int uDentN;\n" +
             "out vec3 vN; out vec3 vW; out vec2 vUV;\n" +
+            "out float vDent;\n" +
             "void main() {\n" +
-            "  vec4 w = uModel * vec4(aPos, 1.0);\n" +
+            "  vec3 p = aPos;\n" +
+            "  vec3 n = aNrm;\n" +
+            "  float dentK = 0.0;\n" +
+            "  for (int i = 0; i < 8; i++) {\n" +
+            "    if (i >= uDentN) break;\n" +
+            "    vec3 c = uDent[i].xyz;\n" +
+            "    float r = uDent[i].w;\n" +
+            "    float d = distance(p, c);\n" +
+            "    if (d < r) {\n" +
+            "      float f = 1.0 - d / r;\n" +
+            "      f = f * f * (3.0 - 2.0 * f);          // منحنى ناعم\n" +
+            "      p -= n * (uDentDepth[i] * f);\n" +
+            "      dentK = max(dentK, f * clamp(uDentDepth[i] * 6.0, 0.0, 1.0));\n" +
+            "    }\n" +
+            "  }\n" +
+            "  vDent = dentK;\n" +
+            "  vec4 w = uModel * vec4(p, 1.0);\n" +
             "  vW = w.xyz; vN = uNrmM * aNrm; vUV = aUV;\n" +
             "  gl_Position = uProj * uView * w;\n" +
             "}\n";
@@ -945,6 +966,9 @@ public class Renderer implements GLSurfaceView.Renderer {
             "uniform sampler2D uCavMap;   // تجاويف/خطوط لحام\n" +
             "uniform mat3 uNrmM;\n" +
             "uniform float uDetail;       // 0 = مطفأ\n" +
+            "uniform float uLightBroken;  // 1 = مصباح مكسور\n" +
+            "uniform float uCrack;        // 0..1 تشقق الزجاج\n" +
+            "uniform float uBodyDent;     // 0..1 أثر انبعاج عند هذه القطعة\n" +
             "layout(location = 0) out vec4 oc;\n" +
             "layout(location = 1) out vec4 og;\n" +
             "\n" +
@@ -976,7 +1000,20 @@ public class Renderer implements GLSurfaceView.Renderer {
             "  float fres = pow(1.0 - ndv, 5.0);\n" +
             "  vec3 R = reflect(-V, N);\n" +
             "  vec3 env = iblSpec(R, rough) * uEnvK;\n" +
-            "  float ao = mix(0.55, 1.0, cav);   // التجاويف تُظلم الانتشار فقط (الطلاء يبقى لامعاً)\n" +
+            "  // مصباح مكسور: ينطفئ ويصير زجاجاً معتماً\n" +
+            "  if (uLightBroken > 0.5) {\n" +
+            "    alb *= vec3(0.35, 0.30, 0.28);\n" +
+            "    rough = max(rough, 0.55);\n" +
+            "  }\n" +
+            "  // تشقق الزجاج: خطوط عشوائية رقيقة تُعتم الزجاج\n" +
+            "  if (uCrack > 0.01) {\n" +
+            "    float ck = fbm5(vUV * 26.0) * fbm5(vUV * 61.0 + 3.7);\n" +
+            "    float line = smoothstep(0.72 - uCrack * 0.35, 0.80, ck);\n" +
+            "    alb = mix(alb, alb * 0.45 + vec3(0.06), line * uCrack);\n" +
+            "    rough = mix(rough, 0.55, line * uCrack * 0.7);\n" +
+            "  }\n" +
+            "  float ao = mix(0.55, 1.0, cav);\n" +
+            "  ao *= mix(1.0, 0.72, uBodyDent);        // انبعاج = ظل ذاتي خفيف   // التجاويف تُظلم الانتشار فقط (الطلاء يبقى لامعاً)\n" +
             "  vec3 col = alb * (1.0 - metal) * (uSunC * ndl * sh * 0.92 + uSkyC * (0.42 + 0.58 * N.y) * 0.95) * ao;\n" +
             "  col += alb * (1.0 - metal) * iblDiff(N) * 0.55 * mix(0.35, 1.0, sh) * ao;\n" +
             "  col += env * (F0 + (vec3(1.0) - F0) * fres) * (1.0 - rough * 0.55) * 0.95;\n" +
@@ -5339,11 +5376,35 @@ public class Renderer implements GLSurfaceView.Renderer {
     }
 
     /** يرسم سيارة بمجسم glTF كامل — pass: 0 معتم، 1 شفاف */
+    /** يرفع انبعاجات السيارة (مساحة الجسم) إلى شيدر الرسم. */
+    void uploadDents(Core.Car c, float[] bodyM) {
+        float[] inv = new float[16];
+        invertM(bodyM, inv);
+        float[] dents = new float[8 * 4], depths = new float[8];
+        int n = Math.min(8, c.dentN);
+        for (int i = 0; i < n; i++) {
+            // من العالم إلى مساحة الجسم
+            float wx = c.dentX[i], wy = c.dentY[i], wz = c.dentZ[i];
+            float bx = inv[0] * wx + inv[4] * wy + inv[8] * wz + inv[12];
+            float by = inv[1] * wx + inv[5] * wy + inv[9] * wz + inv[13];
+            float bz = inv[2] * wx + inv[6] * wy + inv[10] * wz + inv[14];
+            dents[i * 4] = bx; dents[i * 4 + 1] = by; dents[i * 4 + 2] = bz;
+            dents[i * 4 + 3] = c.dentR[i];
+            depths[i] = c.dentD[i];
+        }
+        GLES30.glUniform4fv(uni("uDent"), 8, dents, 0);
+        GLES30.glUniform1fv(uni("uDentDepth"), 8, depths, 0);
+        GLES30.glUniform1i(uni("uDentN"), n);
+        GLES30.glUniform1f(uni("uCrack"), c.glassCrack);
+        GLES30.glUniform1f(uni("uBodyDent"), Core.clamp(c.damageTotal, 0f, 1f));
+    }
+
     void drawGltfCar(int ci, Core.Car c, float[] bodyM, int pass) {
         GpuModel g = gpu[ci];
         Gltf.Model m = g.m;
         int[] order = (pass == 0) ? g.opaque : g.blend;
         if (order.length == 0) return;
+        uploadDents(c, bodyM);
         float[] nm = new float[9];
         GLES30.glUniformMatrix4fv(cuModel, 1, false, bodyM, 0);
         normalMat3(bodyM, nm);
@@ -5417,7 +5478,21 @@ public class Renderer implements GLSurfaceView.Renderer {
         boolean isCarbon = mn.startsWith("Carbon") || mn.startsWith("Piano") || mn.startsWith("Mesh_Hex");
         boolean clear = isPaint || isGlass;
         GLES30.glUniform1f(cuClear, clear ? 1f : 0f);
-        GLES30.glUniform1f(cuEmisK, isLamp ? 1f : 0f);
+        boolean broken = false;
+        if (curCar != null && (isLamp || isGlass)) {
+            String low = mn.toLowerCase();
+            if (isLamp) {
+                // أي مصباح مكسور ⇒ نُطفئ مجموعة المصابيح الملائمة
+                broken = curCar.lightBroken[0] || curCar.lightBroken[1]
+                        || curCar.lightBroken[2] || curCar.lightBroken[3];
+            }
+            if (low.contains("lens") || low.contains("lamp") || low.contains("led")) {
+                broken = curCar.lightBroken[0] || curCar.lightBroken[1]
+                        || curCar.lightBroken[2] || curCar.lightBroken[3];
+            }
+        }
+        GLES30.glUniform1f(uni("uLightBroken"), broken ? 1f : 0f);
+        GLES30.glUniform1f(cuEmisK, (isLamp && !broken) ? 1f : 0f);
         float emisK = 0f;
         float[] e = mt == null ? null : mt.emissive;
         GLES30.glUniform3f(cuEmis, e == null ? 0f : e[0], e == null ? 0f : e[1], e == null ? 0f : e[2]);

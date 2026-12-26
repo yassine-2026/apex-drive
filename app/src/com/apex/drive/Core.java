@@ -291,7 +291,21 @@ final class Core {
         int idx; float s, off, lapDist; int lap;
         float travelled, impact, scrape, driftScore, driftActive;
         boolean absOn, tcsOn, espOn;
+        // ===== 3.2: تلف دائم ناتج عن التصادم الفعلي =====
+        static final int MAX_DENTS = 8;
+        final float[] dentX = new float[MAX_DENTS], dentY = new float[MAX_DENTS],
+                dentZ = new float[MAX_DENTS], dentR = new float[MAX_DENTS],
+                dentD = new float[MAX_DENTS];      // مركز الانبعاج، نصف قطره، عمقه (م)
+        int dentN = 0;
+        float engineHealth = 1f;                    // 1 = سليم، 0 = متضرر كلياً
+        float bodyHealth = 1f;
+        float glassCrack = 0f;                      // 0..1 تشقق الزجاج
+        boolean[] lightBroken = new boolean[4];     // FL, FR, RL, RR
+        final float[] wheelHealth = {1f, 1f, 1f, 1f};
+        float steerPull = 0f;                       // ميل التوجيه بعد ضربة أمامية
+        float damageTotal = 0f;                     // 0..1 مؤشر عام للواجهة
         boolean finished; float finishTime, bestLapT, lastLapT, lastCross;
+        float lapClock;      // زمن اللفّة الحالية (يُصفَّر عند العبور)
         boolean isPlayer; String name;
         int lapLast;                 // آخر لفة معروفة (للواجهة)
         float wheelSpinVis[] = new float[4];
@@ -319,6 +333,11 @@ final class Core {
             impact = 0; scrape = 0; driftScore = 0; driftActive = 0;
             for (int i = 0; i < 4; i++) { omega[i] = 0; spin[i] = 0; slipRatio[i] = 0; slipAngleW[i] = 0; alphaRelax[i] = 0; }
             absOn = tcsOn = espOn = false;
+            dentN = 0; engineHealth = 1f; bodyHealth = 1f; glassCrack = 0f;
+            lapClock = 0f; lastLapT = 0f; bestLapT = 0f;
+            java.util.Arrays.fill(lightBroken, false);
+            java.util.Arrays.fill(wheelHealth, 1f);
+            steerPull = 0f; damageTotal = 0f;
             lastCross = -1; lapLast = 0;
         }
 
@@ -361,6 +380,7 @@ final class Core {
 
         /** ‏subRate: عدد خطوات نموذج الإطار في الثانية (12000 للاعب، أقل للسيارات البعيدة). */
         void step(float dt, Input in, Assist as, float subRate) {
+            if (!finished) lapClock += dt;
             final Spec sp = spec;
             final float m = sp.mass, L = sp.wheelbase, aF = L * 0.47f, bR = L * 0.53f;
             final float tw = sp.tw, R = sp.wheelR;
@@ -379,7 +399,8 @@ final class Core {
             float spd = speed();
             float speedFactor = lerp(1f, 0.42f, clamp(spd / 58f, 0, 1));
             float maxSteer = sp.steerMax * speedFactor;
-            float targetSteer = clamp(in.steer, -1, 1) * maxSteer;
+            // ميل توجيه دائم بعد ضربة أمامية (يجب تصحيحه بالسكانية)
+            float targetSteer = clamp(in.steer + steerPull, -1.15f, 1.15f) * maxSteer;
             float rate = rad(360) * dt;
             steerAngle += clamp(targetSteer - steerAngle, -rate, rate);
             float delta = steerAngle;
@@ -429,12 +450,17 @@ final class Core {
 
             float surf = surfaceMu();
             surfaceMuCache = surf;
-            float muF = sp.muF * surf, muR = sp.muR * surf;
+            // التلف يُضعف التماسك (عجلة متضررة = تماسك أقل)
+            float whF = (wheelHealth[0] + wheelHealth[1]) * 0.5f;
+            float whR = (wheelHealth[2] + wheelHealth[3]) * 0.5f;
+            float muF = sp.muF * surf * (0.55f + 0.45f * whF);
+            float muR = sp.muR * surf * (0.55f + 0.45f * whR);
 
             // ---- TCS: قطع عزم عند فرط دوران العجلات المدفوعة
             float driveIn = inReverse ? brake : throttle;
             if (inReverse && u < -9f) driveIn = 0f;              // حدّ سرعة الرجوع
-            float engineTorque = torqueAt(rpm) * driveIn * (shiftTimer > 0 ? 0.15f : 1f);
+            float engineTorque = torqueAt(rpm) * driveIn * (shiftTimer > 0 ? 0.15f : 1f)
+                    * (0.45f + 0.55f * engineHealth);   // محرك متضرر = عزم أقل
             if (inReverse) engineTorque *= 0.72f;
             tcsOn = false;
             if (as.tcs && driveIn > 0.05f) {
@@ -629,6 +655,10 @@ final class Core {
             if (lapDist >= track.length) {
                 lapDist -= track.length;
                 lap++;
+                // زمن اللفّة الفعلي لهذه السيارة (كان غير مسجَّل قبل 3.2)
+                lastLapT = lapClock;
+                if (lastLapT > 1f && (bestLapT <= 0f || lastLapT < bestLapT)) bestLapT = lastLapT;
+                lapClock = 0f;
                 if (onLap != null) onLap.run(this);
             }
             if (lapDist < 0) lapDist = 0;
@@ -651,6 +681,8 @@ final class Core {
                     v = -nvx * ch + nvz * sh;
                     impact = Math.min(1f, Math.abs(vn) / 12f);
                     scrape = 0.35f;
+                    // تلف حقيقي مشتق من طاقة الاصطدام (لا رسوم عشوائية)
+                    applyImpact(Math.abs(vn), nx * n, nz * n, Math.abs(off) > lim * 0.9f);
                     u *= 1 - Math.min(0.25f, Math.abs(vn) / 60f);
                 } else scrape = 0;
                 r *= 1 - Math.min(0.3f, Math.abs(vn) / 45f);
@@ -664,6 +696,56 @@ final class Core {
             else {
                 driftActive = Math.max(0, driftActive - dt * 2f);
                 if (driftActive <= 0) driftScore *= (float) Math.pow(0.35, dt);
+            }
+        }
+
+        /**
+         * يسجّل ضرراً حقيقياً من تصادم: انبعاج هندسي عند نقطة اللمس + أضرار ميكانيكية.
+         * كل القيم مشتقة من سرعة الاقتراب الفعلية، لا من مؤقتات عشوائية.
+         */
+        void applyImpact(float vn, float nx, float nz, boolean wall) {
+            float energy = vn * vn * 0.5f;                      // ~J/kg
+            if (vn < 1.2f) return;
+            // نقطة الاصطدام بالنسبة للسيارة (أمام/خلف حسب إشارة السرعة الطولية)
+            float sh = (float) Math.sin(h), ch = (float) Math.cos(h);
+            float lx = (nx * sh + nz * ch) * 2.1f;              // طولي
+            float lz = (-nx * ch + nz * sh) * 0.95f;            // عرضي
+            float px = x + sh * lx + ch * lz;
+            float pz = z + ch * lx - sh * lz;
+            float py = y + 0.55f;
+            float depth = clamp(energy / 260f, 0.008f, 0.22f);  // 8 مم .. 22 سم
+            float radius = clamp(0.35f + energy / 900f, 0.35f, 1.4f);
+            addDent(px, py, pz, radius, depth);
+            // أضرار ميكانيكية
+            bodyHealth = Math.max(0f, bodyHealth - depth * 1.1f);
+            engineHealth = Math.max(0.25f, engineHealth - depth * 0.55f);
+            damageTotal = clamp(1f - bodyHealth, 0f, 1f);
+            if (energy > 55f) glassCrack = Math.min(1f, glassCrack + energy / 900f);
+            // مصابيح: تنكسر عند ضربة قوية من الأمام/الخلف
+            if (energy > 40f) {
+                if (lx > 0.6f) { lightBroken[0] = true; lightBroken[1] = true; }
+                if (lx < -0.6f) { lightBroken[2] = true; lightBroken[3] = true; }
+            }
+            // تلف عجلة قريبة من الضربة ⇒ تماسك أقل واستدارة أسوأ
+            int wi = (lz > 0 ? 0 : 1) + (lx < 0 ? 2 : 0);
+            wheelHealth[wi] = Math.max(0.25f, wheelHealth[wi] - depth * 1.6f);
+            // ميل توجيه تدريجي عند الضربات الأمامية
+            if (lx > 0.5f) steerPull = clamp(steerPull + depth * (lz > 0 ? 0.05f : -0.05f), -0.12f, 0.12f);
+        }
+
+        void addDent(float px, float py, float pz, float rad, float depth) {
+            if (dentN < MAX_DENTS) {
+                dentX[dentN] = px; dentY[dentN] = py; dentZ[dentN] = pz;
+                dentR[dentN] = rad; dentD[dentN] = depth; dentN++;
+            } else {
+                // إن امتلأ السجل نُعمّق الانبعاج الأقرب بدل تجاهل الضربة
+                int best = 0; float bd = 1e9f;
+                for (int i = 0; i < MAX_DENTS; i++) {
+                    float d = (dentX[i] - px) * (dentX[i] - px) + (dentZ[i] - pz) * (dentZ[i] - pz);
+                    if (d < bd) { bd = d; best = i; }
+                }
+                dentD[best] = Math.min(0.26f, dentD[best] + depth * 0.7f);
+                dentR[best] = Math.min(1.6f, dentR[best] + rad * 0.3f);
             }
         }
 
@@ -697,8 +779,11 @@ final class Core {
             if (revT > 0f) revT -= dt;
             else if (stuckT > 1.6f && nearWall && c.speed() < 2.2f) revT = 1.25f;   // تراجع للخلف للخروج
             if (stuckT > 5.0f) {
-                int lap = c.lap; float ld = c.lapDist;
-                c.reset(c.s, 0); c.lap = lap; c.lapDist = ld;
+                int lap = c.lap; float ld = c.lapDist, tr = c.travelled;
+                // إعادة الوضع على الجانب الحر بدل منتصف المسار (كان يُعيده أمام نفس العائق)
+                float side = c.off >= 0 ? 1f : -1f;
+                c.reset(c.s, side * t.half * 0.45f);
+                c.lap = lap; c.lapDist = ld; c.travelled = tr;
                 c.u = 9; c.gear = 2; c.rpm = c.spec.idle + 1200;
                 stuckT = 0; revT = 0; lineOffset = 0;
             }
@@ -726,8 +811,9 @@ final class Core {
             offT = Math.abs(c.off) > t.half + 2.0f ? offT + dt : 0;
             wrongT = Math.abs(psi) > 1.75f ? wrongT + dt : 0;
             if (offT > 2.2f || wrongT > 1.2f) {
-                int lap = c.lap; float ld = c.lapDist;
-                c.reset(c.s, 0); c.lap = lap; c.lapDist = ld; c.u = 11; c.gear = 2;
+                int lap = c.lap; float ld = c.lapDist, tr = c.travelled;
+                c.reset(c.s, 0); c.lap = lap; c.lapDist = ld; c.travelled = tr;
+                c.u = 11; c.gear = 2;
                 offT = 0; wrongT = 0; lineOffset = 0;
             }
 
@@ -753,16 +839,28 @@ final class Core {
             float vNow = kNow > 2.5e-4f ? (float) Math.sqrt(muPlan * G / kNow) : 95f;
             float vTarget = clamp(Math.min(vSafe, vNow * 1.02f) * (0.86f + 0.14f * skill), 12, 95);
 
-            // تجنّب السيارات
+            // تجنّب السيارات + تجاوز العوائق الثابتة
+            boolean blockedHard = false;
             for (Car o : cars) {
                 if (o == c) continue;
                 float d = (float) Math.hypot(o.x - c.x, o.z - c.z);
-                if (d < 24) {
+                if (d < 26) {
                     float rel = ((o.s - c.s) % L + L) % L;
-                    if (rel > 0 && rel < 22) {
-                        float side = sign(o.off - c.off);
-                        lineOffset = clamp(lineOffset - side * 2.2f, -t.half * 0.78f, t.half * 0.78f);
-                        if (o.speed() < c.speed() + 4) vTarget = Math.min(vTarget, o.speed() * 0.94f);
+                    if (rel > 0 && rel < 24) {
+                        float side = o.off >= c.off ? 1f : -1f;
+                        boolean slow = o.speed() < 3.0f;
+                        // البحث عن الجانب الأوسع للتجاوز
+                        float room = side > 0 ? (t.half * 0.82f - o.off) : (o.off + t.half * 0.82f);
+                        if (slow && room < 2.4f) side = -side;
+                        float push = slow ? 4.6f : 2.2f;
+                        lineOffset = clamp(lineOffset - side * push, -t.half * 0.86f, t.half * 0.86f);
+                        if (!slow && o.speed() < c.speed() + 4)
+                            vTarget = Math.min(vTarget, Math.max(o.speed() * 0.94f, 8f));
+                        if (slow && rel < 16f) {
+                            blockedHard = true;
+                            // لا نتوقف تماماً: نُبقي سرعة تجاوز آمنة بدل التوقف خلف العائق
+                            vTarget = Math.max(vTarget, Math.min(22f, 8f + skill * 12f));
+                        }
                     }
                 }
             }
@@ -773,6 +871,7 @@ final class Core {
             else brk = clamp(-dv / 4f, 0, 1);
             if (spd > vTarget + 2.5f) brk = 1;
             if (Math.abs(c.off) > t.half - 0.5f) { thr = Math.min(thr, 0.35f); brk = Math.max(brk, 0.05f); }
+            if (blockedHard) { thr = Math.max(thr, 0.55f); brk = Math.min(brk, 0.15f); }
 
             if (revT > 0f) {
                 // استعادة: يرجع للخلف مع عكس التوجيه ثم يعود

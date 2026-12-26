@@ -9,6 +9,9 @@ uniform sampler2D uNrmMap;   // تفاصيل سطح مكثّفة (ملايين �
 uniform sampler2D uCavMap;   // تجاويف/خطوط لحام
 uniform mat3 uNrmM;
 uniform float uDetail;       // 0 = مطفأ
+uniform float uLightBroken;  // 1 = مصباح مكسور
+uniform float uCrack;        // 0..1 تشقق الزجاج
+uniform float uBodyDent;     // 0..1 أثر انبعاج عند هذه القطعة
 layout(location = 0) out vec4 oc;
 layout(location = 1) out vec4 og;
 
@@ -40,7 +43,20 @@ void main() {
   float fres = pow(1.0 - ndv, 5.0);
   vec3 R = reflect(-V, N);
   vec3 env = iblSpec(R, rough) * uEnvK;
-  float ao = mix(0.55, 1.0, cav);   // التجاويف تُظلم الانتشار فقط (الطلاء يبقى لامعاً)
+  // مصباح مكسور: ينطفئ ويصير زجاجاً معتماً
+  if (uLightBroken > 0.5) {
+    alb *= vec3(0.35, 0.30, 0.28);
+    rough = max(rough, 0.55);
+  }
+  // تشقق الزجاج: خطوط عشوائية رقيقة تُعتم الزجاج
+  if (uCrack > 0.01) {
+    float ck = fbm5(vUV * 26.0) * fbm5(vUV * 61.0 + 3.7);
+    float line = smoothstep(0.72 - uCrack * 0.35, 0.80, ck);
+    alb = mix(alb, alb * 0.45 + vec3(0.06), line * uCrack);
+    rough = mix(rough, 0.55, line * uCrack * 0.7);
+  }
+  float ao = mix(0.55, 1.0, cav);
+  ao *= mix(1.0, 0.72, uBodyDent);        // انبعاج = ظل ذاتي خفيف   // التجاويف تُظلم الانتشار فقط (الطلاء يبقى لامعاً)
   vec3 col = alb * (1.0 - metal) * (uSunC * ndl * sh * 0.92 + uSkyC * (0.42 + 0.58 * N.y) * 0.95) * ao;
   col += alb * (1.0 - metal) * iblDiff(N) * 0.55 * mix(0.35, 1.0, sh) * ao;
   col += env * (F0 + (vec3(1.0) - F0) * fres) * (1.0 - rough * 0.55) * 0.95;

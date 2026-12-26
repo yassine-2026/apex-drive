@@ -24,6 +24,9 @@ public class MainActivity extends Activity implements Choreographer.FrameCallbac
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // حفظ/تحميل حقيقي على القرص الداخلي للتطبيق
+        Save.dir = getFilesDir();
+        Save.load(game);
         audio = new AudioEngine();
         audio.setAssets(getAssets());
         game.audio = audio;
@@ -77,6 +80,7 @@ public class MainActivity extends Activity implements Choreographer.FrameCallbac
 
     @Override protected void onPause() {
         paused = true;
+        Save.save(game);
         Choreographer.getInstance().removeFrameCallback(this);
         gl.onPause();
         if (audio != null) audio.pause();
