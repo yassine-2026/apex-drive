@@ -1,0 +1,13 @@
+# مخرجات البناء
+build/
+out/
+*.class
+*.apk.tmp
+app/apk/
+
+# مفتاح التوقيع (لا يُرفع)
+keystore.jks
+
+# ملفات مؤقتة
+docs/preview/
+*.log
