@@ -237,6 +237,8 @@ public class Renderer implements GLSurfaceView.Renderer {
             "cars/hot-hatchback.glb", "cars/rear-engine-sports-coupe.glb", "cars/mid-engine-supercar.glb"};
     public Gltf.Model[] models = new Gltf.Model[3];
     GpuModel[] gpu = new GpuModel[3];
+    int[] texHiNrm = new int[3], texHiCav = new int[3];   // تفاصيل السطح المكثّفة
+    float detailK = 7.0f;
     android.content.res.AssetManager assets;
     public String modelStatus = "";
 
@@ -933,6 +935,10 @@ public class Renderer implements GLSurfaceView.Renderer {
             "uniform vec3 uEmis;\n" +
             "uniform float uMetal, uRough, uAlpha, uCutoff, uHasTex, uPaintOn, uClear, uEmisK, uEnvK;\n" +
             "uniform float uDirt;      // 0 = نظيف، 1 = غبار الصحراء\n" +
+            "uniform sampler2D uNrmMap;   // تفاصيل سطح مكثّفة (ملايين المثلثات مخبوزة في نسيج)\n" +
+            "uniform sampler2D uCavMap;   // تجاويف/خطوط لحام\n" +
+            "uniform mat3 uNrmM;\n" +
+            "uniform float uDetail;       // 0 = مطفأ\n" +
             "layout(location = 0) out vec4 oc;\n" +
             "layout(location = 1) out vec4 og;\n" +
             "\n" +
@@ -944,6 +950,13 @@ public class Renderer implements GLSurfaceView.Renderer {
             "  if (uPaintOn > 0.5) { alb = uPaint.rgb; metal = uPaint.a; }\n" +
             "  float rough = clamp(uRough, 0.055, 1.0);\n" +
             "  vec3 N = normalize(vN); vec3 V = normalize(uCam - vW); if (dot(N, V) < 0.0) N = -N;\n" +
+            "  float cav = 1.0;\n" +
+            "  if (uDetail > 0.001) {\n" +
+            "    // تفاصيل السطح من الخَبز عالي الكثافة (خطوط لحام، حواف ألواح، تجاويف)\n" +
+            "    vec3 dN = texture(uNrmMap, vUV).rgb * 2.0 - 1.0;\n" +
+            "    N = normalize(N + (uNrmM * dN) * uDetail);\n" +
+            "    cav = texture(uCavMap, vUV).r;\n" +
+            "  }\n" +
             "  vec3 L = normalize(uSun); vec3 H = normalize(L + V);\n" +
             "  float ndl = max(dot(N, L), 0.0), ndv = max(dot(N, V), 0.0), ndh = max(dot(N, H), 0.0);\n" +
             "  float sh = sunShadow(vW, N);\n" +
@@ -957,8 +970,9 @@ public class Renderer implements GLSurfaceView.Renderer {
             "  float fres = pow(1.0 - ndv, 5.0);\n" +
             "  vec3 R = reflect(-V, N);\n" +
             "  vec3 env = iblSpec(R, rough) * uEnvK;\n" +
-            "  vec3 col = alb * (1.0 - metal) * (uSunC * ndl * sh * 0.92 + uSkyC * (0.42 + 0.58 * N.y) * 0.95);\n" +
-            "  col += alb * (1.0 - metal) * iblDiff(N) * 0.55 * mix(0.35, 1.0, sh);\n" +
+            "  float ao = mix(0.55, 1.0, cav);   // التجاويف تُظلم الانتشار فقط (الطلاء يبقى لامعاً)\n" +
+            "  vec3 col = alb * (1.0 - metal) * (uSunC * ndl * sh * 0.92 + uSkyC * (0.42 + 0.58 * N.y) * 0.95) * ao;\n" +
+            "  col += alb * (1.0 - metal) * iblDiff(N) * 0.55 * mix(0.35, 1.0, sh) * ao;\n" +
             "  col += env * (F0 + (vec3(1.0) - F0) * fres) * (1.0 - rough * 0.55) * 0.95;\n" +
             "  col += spec;\n" +
             "  if (uClear > 0.5) {                       // ورنيش (clearcoat)\n" +
@@ -2950,6 +2964,11 @@ public class Renderer implements GLSurfaceView.Renderer {
         cuPaintOn = GLES30.glGetUniformLocation(progCar, "uPaintOn");
         cuClear = GLES30.glGetUniformLocation(progCar, "uClear");
         cuEmisK = GLES30.glGetUniformLocation(progCar, "uEmisK");
+        // وحدات أنسجة تفاصيل السطح مثبّتة مسبقاً (2 = نواظم، 3 = تجاويف)
+        GLES30.glUseProgram(progCar);
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(progCar, "uNrmMap"), 2);
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(progCar, "uCavMap"), 3);
+        GLES30.glUseProgram(0);
 
         progSoft = compile(VS_SOFT, FS_SOFT);
         soProj = GLES30.glGetUniformLocation(progSoft, "uProj");
@@ -5164,6 +5183,11 @@ public class Renderer implements GLSurfaceView.Renderer {
                 Gltf.Model m = Gltf.load(bo.toByteArray());
                 models[ci] = m;
                 gpu[ci] = uploadModel(m);
+                // خرائط التفاصيل المكثّفة (بديل المسح الليزري)
+                String base = MODEL_FILES[ci].substring(0, MODEL_FILES[ci].length() - 4);
+                String hi = base.replace("cars/", "cars/hi/");
+                texHiNrm[ci] = loadTex(hi + "_nrm.jpg", false);
+                texHiCav[ci] = loadTex(hi + "_cav.jpg", false);
                 st.append(ci).append(":").append(m.totalTris()).append("t ");
             } catch (Throwable e) {
                 st.append(ci).append(":FAIL(").append(e.getMessage()).append(") ");
@@ -5355,6 +5379,19 @@ public class Renderer implements GLSurfaceView.Renderer {
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, g.tex[img]);
             GLES30.glUniform1i(cuTex, 0);
         }
+        // تفاصيل السطح عالية الكثافة (نسيج 2 = نواظم، 3 = تجاويف)
+        int ci2 = specIndexFor(g);
+        boolean hiOk = ci2 >= 0 && texHiNrm[ci2] != 0 && texHiCav[ci2] != 0;
+        GLES30.glUniform1f(uni("uDetail"), hiOk ? detailK : 0f);
+        if (hiOk) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE2);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texHiNrm[ci2]);
+            GLES30.glUniform1i(uni("uNrmMap"), 2);
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE3);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texHiCav[ci2]);
+            GLES30.glUniform1i(uni("uCavMap"), 3);
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+        }
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, g.vbo[k]);
         GLES30.glEnableVertexAttribArray(0);
         GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 32, 0);
@@ -5364,6 +5401,11 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glVertexAttribPointer(2, 2, GLES30.GL_FLOAT, false, 32, 24);
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, g.ibo[k]);
         GLES30.glDrawElements(GLES30.GL_TRIANGLES, g.icount[k], GLES30.GL_UNSIGNED_INT, 0);
+    }
+
+    int specIndexFor(GpuModel g) {
+        for (int i = 0; i < gpu.length; i++) if (gpu[i] == g) return i;
+        return -1;
     }
 
     static void normalMat3(float[] m4, float[] out) {

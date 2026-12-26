@@ -5,6 +5,10 @@ uniform vec4 uPaint;
 uniform vec3 uEmis;
 uniform float uMetal, uRough, uAlpha, uCutoff, uHasTex, uPaintOn, uClear, uEmisK, uEnvK;
 uniform float uDirt;      // 0 = نظيف، 1 = غبار الصحراء
+uniform sampler2D uNrmMap;   // تفاصيل سطح مكثّفة (ملايين المثلثات مخبوزة في نسيج)
+uniform sampler2D uCavMap;   // تجاويف/خطوط لحام
+uniform mat3 uNrmM;
+uniform float uDetail;       // 0 = مطفأ
 layout(location = 0) out vec4 oc;
 layout(location = 1) out vec4 og;
 
@@ -16,6 +20,13 @@ void main() {
   if (uPaintOn > 0.5) { alb = uPaint.rgb; metal = uPaint.a; }
   float rough = clamp(uRough, 0.055, 1.0);
   vec3 N = normalize(vN); vec3 V = normalize(uCam - vW); if (dot(N, V) < 0.0) N = -N;
+  float cav = 1.0;
+  if (uDetail > 0.001) {
+    // تفاصيل السطح من الخَبز عالي الكثافة (خطوط لحام، حواف ألواح، تجاويف)
+    vec3 dN = texture(uNrmMap, vUV).rgb * 2.0 - 1.0;
+    N = normalize(N + (uNrmM * dN) * uDetail);
+    cav = texture(uCavMap, vUV).r;
+  }
   vec3 L = normalize(uSun); vec3 H = normalize(L + V);
   float ndl = max(dot(N, L), 0.0), ndv = max(dot(N, V), 0.0), ndh = max(dot(N, H), 0.0);
   float sh = sunShadow(vW, N);
@@ -29,8 +40,9 @@ void main() {
   float fres = pow(1.0 - ndv, 5.0);
   vec3 R = reflect(-V, N);
   vec3 env = iblSpec(R, rough) * uEnvK;
-  vec3 col = alb * (1.0 - metal) * (uSunC * ndl * sh * 0.92 + uSkyC * (0.42 + 0.58 * N.y) * 0.95);
-  col += alb * (1.0 - metal) * iblDiff(N) * 0.55 * mix(0.35, 1.0, sh);
+  float ao = mix(0.55, 1.0, cav);   // التجاويف تُظلم الانتشار فقط (الطلاء يبقى لامعاً)
+  vec3 col = alb * (1.0 - metal) * (uSunC * ndl * sh * 0.92 + uSkyC * (0.42 + 0.58 * N.y) * 0.95) * ao;
+  col += alb * (1.0 - metal) * iblDiff(N) * 0.55 * mix(0.35, 1.0, sh) * ao;
   col += env * (F0 + (vec3(1.0) - F0) * fres) * (1.0 - rough * 0.55) * 0.95;
   col += spec;
   if (uClear > 0.5) {                       // ورنيش (clearcoat)
