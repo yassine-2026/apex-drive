@@ -66,6 +66,7 @@ float pcfShadow(vec3 wp, vec3 N, float layer) {
 }
 /** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */
 float sunShadow(vec3 wp, vec3 N) {
+  if (uCascadeSplit.w < 0.5) return 1.0;   // الظلال معطّلة على هذا الجهاز
   float d = length(wp - uCam);
   float layer = 0.0;
   if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;

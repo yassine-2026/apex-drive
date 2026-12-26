@@ -153,6 +153,7 @@ public class Renderer implements GLSurfaceView.Renderer {
     private int quadVao, gbufTex, hdrDepthTex;
     private int msaaFbo, msaaColorRb, msaaGbufRb, msaaDepthRb;
     boolean msaaOn = false;
+    boolean shadowsOn = false;
     private int ssaoFbo, ssaoTex, ssaoFbo2, ssaoTex2, ssrFbo, ssrTex,
             combineFbo, combineTex, taaFbo, taaTex, taaHistFbo, taaHistTex,
             godFbo, godTex, lumFbo, lumTex, expFbo, expTexA, expTexB,
@@ -327,6 +328,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             "}\n" +
             "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
             "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  if (uCascadeSplit.w < 0.5) return 1.0;   // الظلال معطّلة على هذا الجهاز\n" +
             "  float d = length(wp - uCam);\n" +
             "  float layer = 0.0;\n" +
             "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
@@ -443,6 +445,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             "}\n" +
             "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
             "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  if (uCascadeSplit.w < 0.5) return 1.0;   // الظلال معطّلة على هذا الجهاز\n" +
             "  float d = length(wp - uCam);\n" +
             "  float layer = 0.0;\n" +
             "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
@@ -575,6 +578,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             "}\n" +
             "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
             "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  if (uCascadeSplit.w < 0.5) return 1.0;   // الظلال معطّلة على هذا الجهاز\n" +
             "  float d = length(wp - uCam);\n" +
             "  float layer = 0.0;\n" +
             "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
@@ -711,6 +715,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             "}\n" +
             "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
             "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  if (uCascadeSplit.w < 0.5) return 1.0;   // الظلال معطّلة على هذا الجهاز\n" +
             "  float d = length(wp - uCam);\n" +
             "  float layer = 0.0;\n" +
             "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
@@ -904,6 +909,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             "}\n" +
             "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
             "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  if (uCascadeSplit.w < 0.5) return 1.0;   // الظلال معطّلة على هذا الجهاز\n" +
             "  float d = length(wp - uCam);\n" +
             "  float layer = 0.0;\n" +
             "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
@@ -1081,6 +1087,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             "}\n" +
             "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
             "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  if (uCascadeSplit.w < 0.5) return 1.0;   // الظلال معطّلة على هذا الجهاز\n" +
             "  float d = length(wp - uCam);\n" +
             "  float layer = 0.0;\n" +
             "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
@@ -1248,6 +1255,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             "}\n" +
             "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
             "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  if (uCascadeSplit.w < 0.5) return 1.0;   // الظلال معطّلة على هذا الجهاز\n" +
             "  float d = length(wp - uCam);\n" +
             "  float layer = 0.0;\n" +
             "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
@@ -1364,6 +1372,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             "}\n" +
             "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
             "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  if (uCascadeSplit.w < 0.5) return 1.0;   // الظلال معطّلة على هذا الجهاز\n" +
             "  float d = length(wp - uCam);\n" +
             "  float layer = 0.0;\n" +
             "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
@@ -1486,6 +1495,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             "}\n" +
             "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
             "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  if (uCascadeSplit.w < 0.5) return 1.0;   // الظلال معطّلة على هذا الجهاز\n" +
             "  float d = length(wp - uCam);\n" +
             "  float layer = 0.0;\n" +
             "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
@@ -1602,6 +1612,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             "}\n" +
             "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
             "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  if (uCascadeSplit.w < 0.5) return 1.0;   // الظلال معطّلة على هذا الجهاز\n" +
             "  float d = length(wp - uCam);\n" +
             "  float layer = 0.0;\n" +
             "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
@@ -1733,6 +1744,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             "}\n" +
             "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
             "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  if (uCascadeSplit.w < 0.5) return 1.0;   // الظلال معطّلة على هذا الجهاز\n" +
             "  float d = length(wp - uCam);\n" +
             "  float layer = 0.0;\n" +
             "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
@@ -1851,6 +1863,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             "}\n" +
             "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
             "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  if (uCascadeSplit.w < 0.5) return 1.0;   // الظلال معطّلة على هذا الجهاز\n" +
             "  float d = length(wp - uCam);\n" +
             "  float layer = 0.0;\n" +
             "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
@@ -2007,6 +2020,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             "}\n" +
             "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
             "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  if (uCascadeSplit.w < 0.5) return 1.0;   // الظلال معطّلة على هذا الجهاز\n" +
             "  float d = length(wp - uCam);\n" +
             "  float layer = 0.0;\n" +
             "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
@@ -2124,6 +2138,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             "}\n" +
             "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
             "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  if (uCascadeSplit.w < 0.5) return 1.0;   // الظلال معطّلة على هذا الجهاز\n" +
             "  float d = length(wp - uCam);\n" +
             "  float layer = 0.0;\n" +
             "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
@@ -2261,6 +2276,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             "}\n" +
             "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
             "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  if (uCascadeSplit.w < 0.5) return 1.0;   // الظلال معطّلة على هذا الجهاز\n" +
             "  float d = length(wp - uCam);\n" +
             "  float layer = 0.0;\n" +
             "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
@@ -2424,6 +2440,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             "}\n" +
             "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
             "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  if (uCascadeSplit.w < 0.5) return 1.0;   // الظلال معطّلة على هذا الجهاز\n" +
             "  float d = length(wp - uCam);\n" +
             "  float layer = 0.0;\n" +
             "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
@@ -2557,6 +2574,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             "}\n" +
             "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
             "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  if (uCascadeSplit.w < 0.5) return 1.0;   // الظلال معطّلة على هذا الجهاز\n" +
             "  float d = length(wp - uCam);\n" +
             "  float layer = 0.0;\n" +
             "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
@@ -2711,6 +2729,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             "}\n" +
             "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
             "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  if (uCascadeSplit.w < 0.5) return 1.0;   // الظلال معطّلة على هذا الجهاز\n" +
             "  float d = length(wp - uCam);\n" +
             "  float layer = 0.0;\n" +
             "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
@@ -3276,6 +3295,14 @@ public class Renderer implements GLSurfaceView.Renderer {
             GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D_ARRAY, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE);
             GLES30.glGenFramebuffers(1, f, 0);
             shadowFbo = f[0];
+            // فحص فعلي: إن لم تكتمل مصفوفة الأعماق على هذا الجهاز نُطفئ الظلال
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, shadowFbo);
+            GLES30.glFramebufferTextureLayer(GLES30.GL_FRAMEBUFFER, GLES30.GL_DEPTH_ATTACHMENT,
+                    shadowTex, 0, 0);
+            GLES30.glDrawBuffers(1, new int[]{GLES30.GL_NONE}, 0);
+            shadowsOn = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+                    == GLES30.GL_FRAMEBUFFER_COMPLETE;
+            if (!shadowsOn) note("shadow", "مصفوفة الأعماق غير مدعومة — تعطيل الظلال");
         }
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D_ARRAY, 0);
@@ -3433,7 +3460,8 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glUniformMatrix4fv(uni("uView"), 1, false, view, 0);
         // ظلال متعددة الطبقات + إضاءة بيئية مسبقة الترشيح + طقس
         GLES30.glUniformMatrix4fv(uni("uLightVP"), CASCADES, false, lightVP, 0);
-        GLES30.glUniform4f(uni("uCascadeSplit"), cascadeSplit[0], cascadeSplit[1], cascadeSplit[2], CASCADES);
+        GLES30.glUniform4f(uni("uCascadeSplit"), cascadeSplit[0], cascadeSplit[1], cascadeSplit[2],
+                shadowsOn ? CASCADES : 0f);
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + UNIT_SHADOW);
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D_ARRAY, shadowTex);
         GLES30.glUniform1i(uni("uShadow"), UNIT_SHADOW);
@@ -3493,6 +3521,40 @@ public class Renderer implements GLSurfaceView.Renderer {
     }
 
     /** نسيج من الأصول (JPEG/PNG) عبر BitmapFactory — مع mipmaps وتكرار. */
+    /** تحميل نسيج بحد أقصى للأبعاد (يوفّر ذاكرة GPU على الهواتف). */
+    int loadTexScaled(String name, int maxSize) {
+        try {
+            java.io.InputStream in = assets.open(name);
+            android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            android.graphics.BitmapFactory.decodeStream(in, null, o);
+            in.close();
+            int ss = 1;
+            int mx = Math.max(o.outWidth, o.outHeight);
+            while (mx / (ss * 2) >= maxSize) ss *= 2;
+            android.graphics.BitmapFactory.Options o2 = new android.graphics.BitmapFactory.Options();
+            o2.inSampleSize = ss;
+            in = assets.open(name);
+            android.graphics.Bitmap bm = android.graphics.BitmapFactory.decodeStream(in, null, o2);
+            in.close();
+            if (bm == null) return 0;
+            int[] id = new int[1];
+            GLES30.glGenTextures(1, id, 0);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, id[0]);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_REPEAT);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_REPEAT);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, 0x84FE, 8);
+            android.opengl.GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bm, 0);
+            GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D);
+            bm.recycle();
+            return id[0];
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
     int loadTex(String name, boolean srgb) {
         try {
             java.io.InputStream in = assets.open(name);
@@ -4393,7 +4455,10 @@ public class Renderer implements GLSurfaceView.Renderer {
 
     /** ثلاث طبقات ظلال متتابعة حول الكاميرا. */
     void renderShadowMaps(float[] cam, float[] target, float fov) {
-        if (shadowTex == 0 || shadowFbo == 0 || progShadow == 0) return;
+        if (!shadowsOn || shadowTex == 0 || shadowFbo == 0 || progShadow == 0) {
+            cascadeSplit[3] = 0f;
+            return;
+        }
         float fx = target[0] - cam[0], fy = target[1] - cam[1], fz = target[2] - cam[2];
         float fl = (float) Math.sqrt(fx * fx + fy * fy + fz * fz);
         if (fl < 1e-4f) { fx = 1f; fy = 0f; fz = 0f; fl = 1f; }
@@ -5186,8 +5251,8 @@ public class Renderer implements GLSurfaceView.Renderer {
                 // خرائط التفاصيل المكثّفة (بديل المسح الليزري)
                 String base = MODEL_FILES[ci].substring(0, MODEL_FILES[ci].length() - 4);
                 String hi = base.replace("cars/", "cars/hi/");
-                texHiNrm[ci] = loadTex(hi + "_nrm.jpg", false);
-                texHiCav[ci] = loadTex(hi + "_cav.jpg", false);
+                texHiNrm[ci] = loadTexScaled(hi + "_nrm.jpg", 1024);
+                texHiCav[ci] = loadTexScaled(hi + "_cav.jpg", 1024);
                 st.append(ci).append(":").append(m.totalTris()).append("t ");
             } catch (Throwable e) {
                 st.append(ci).append(":FAIL(").append(e.getMessage()).append(") ");
