@@ -8,6 +8,20 @@ A complete racing game for Android written **from scratch**: Java + **OpenGL ES 
 
 ---
 
+## What's new in 2.2 — the second phone-test round
+
+Reported after testing 2.1 on the phone, plus defects found while fixing them.
+
+| Reported | Cause found | Fix in 2.2 |
+|---|---|---|
+| **Black patches on the asphalt** | the tyre marks were drawn as flat quads in near-black (`alpha ≈ 1.0`), so every skid read as an opaque black rectangle lying on the road | skid marks rewritten: dedicated `VS_SKID/FS_SKID` shader, soft edge fade across the ribbon (`smoothstep`), alpha clamped to **0.05–0.55**, fog-blended dark-grey colour, `discard` below 0.01, depth-masked and alpha-blended — they now read as rubber, never as black |
+| **The car is far too glossy** (highlights blow out to white) | the highlight term was not energy-normalised (`(shin+8)/22` ≈ ×4) and the sky reflection reached full white at grazing angles | highlight isolated with `spec/(1+spec)`, reflection capped at 0.72, rim light 0.55 → 0.09, sun glint 2.4 → 1.15, plus a **soft shoulder above 0.78** so no channel can clip to pure white; a `clear` term darkens glass/glossy paint |
+| **The driver looks like a mannequin** | the seat was fitted `0.80 m` behind the wheel while the arm is only `0.58 m` long, so both arms were stretched straight forward; the pedals sat `1.02 m` **behind** the wheel (the car's forward axis is +z), so the legs pointed backwards | seat and pedals re-derived from the real `Steering_Wheel`/wheel nodes: seat `0.58 m` behind the wheel, pedals `0.16 m` ahead, shoulder→rim ≈ `0.50 m` → elbows now bend; joints (deltoid, elbow, knee, ankle, jaw, ears) added, **seat belt with buckle** across the chest, hair covering the back of the head, brow line, tapered chest — driver is now ~6.3 k triangles that reads as a person, not a dummy |
+| **The car cannot reverse** | there was no reverse gear at all in the physics | real **R** gear: `gearRatio()` returns `−3.40 × finalDrive`, engaged by holding the brake while stopped (`speed < 1.2 m/s`, `brake > 0.30`, no throttle), released by throttle or above `1.6 m/s`; reverse torque ×0.72, speed limited to `−9 m/s (−32 km/h)`, ABS/engine-brake logic corrected, HUD gear shows an amber **R**. `Input.allowRev` keeps reverse out of menus and out of AI cars. |
+| **Barriers looked like a plastic fence** | red/white blocks | 3-layer steel **W-beam guardrail** with posts every 2 samples |
+| **AI cars parked at the wall** (found here) | the AI "stuck" timer shared the `offT` field with the off-track timer, so it was zeroed every frame and the recovery never ran — 4 of 6 AI cars stopped for the whole race | separate `stuckT` counter; near a wall the AI now **backs out in reverse** with opposite steering, otherwise it is re-placed on the racing line after 5 s — **all 6 cars now finish 3 laps** (345.3 s … 365.3 s, 20 s spread) |
+| Road texture | the old asphalt bake was mid-grey and pattern-heavy | re-baked: `(img − 58) × 0.86 + 34`, white markings `198,198,190`, dashed centre line + edge lines re-drawn |
+
 ## What's new in 2.1 — the phone-test fixes
 
 Everything below was reported after testing 2.0 on a real device, and every item was traced to its cause in the code.
@@ -111,7 +125,7 @@ APK ....................... 13 MB, signed with v2+v3, assets: 12 MB cars + 5 MB 
 **Honest limitations**
 
 * The game has never been executed on a physical phone here (the build sandbox has no `/dev/kvm`), so frame rate on a real device is unmeasured. 2.1 cut the CPU cost of the simulation by 40 % and culls terrain chunks against the real view frustum, so the 60 fps target should now be reachable on a mid-range phone, but it is still not measured here.
-* The driver in 2.1 is a **procedurally generated** articulated mannequin with correct anatomy proportions and real animation, not a scanned/rigged human mesh: Sketchfab downloads need an authenticated account, so no photoreal skinned character could be pulled in here. It reads correctly in the cockpit (hands on the rim, feet on the pedals) and from outside, but it is a clean shaded mannequin rather than a face-scanned human. `android:largeHeap` is enabled because the GLB cars are loaded through a hand-written parser.
+* The driver is a **procedurally generated** articulated figure with correct anatomy proportions and real animation, not a scanned/rigged human mesh: Sketchfab downloads need an authenticated account, so no photoreal skinned character could be pulled in here. 2.2 re-derived the seated pose from the real wheel/pedal nodes (bent elbows, seat belt, joints, better head), so it reads as a person at the wheel rather than a dummy, but it is still built from capsules and spheres — it is not a face-scanned or skinned human. `android:largeHeap` is enabled because the GLB cars are loaded through a hand-written parser.
 * Engine sound is *real recordings resampled*, not a per-cylinder simulation: pitch follows RPM continuously and the load layer cross-fades with throttle, but it is not acoustically identical to each car model.
 * Terrain triangles: the source DEM is ≈3.3 m/px; the near mesh uses 2.1 m nodes, so part of the extra density is interpolation smoothness, while the visual detail comes from the CC0 normal maps.
 * Road corridor grading is synthetic (real roads use switchbacks and viaducts); the *ground* is real, the *alignment* is a game design.
@@ -181,6 +195,15 @@ Code: **MIT** (see `LICENSE`). 3D models: **CC BY 4.0** by [vinish.dev](https://
 
 لعبة سباق أندرويد أصلية مكتوبة بالكامل من الصفر: Java + OpenGL ES 3.0، بدون محرك ألعاب وبدون WebView وبدون Gradle.
 فيزياء رباعي عجلات بمعدل 600 هرتز، ثلاثة مجسمات سيارات glTF واقعية (~110 آلاف مثلث لكل واحدة)، خمسة منافسين ذكاء اصطناعي، وثلاثة أنماط لعب، وواجهة عربية كاملة.
+
+**الجديد في 2.2 (الجولة الثانية من اختبار الهاتف):**
+
+* **لا سواد على الأسفلت أبداً**: آثار الإطارات كانت مستطيلات شبه سوداء معتمة (alpha ≈ 1) — أُعيد بناؤها بشيدر خاص: تلاشي ناعم عند الحافتين، شفافية 0.05–0.55 فقط، لون رمادي داكن ممزوج بالضباب، وتُهمَل تماماً تحت 0.01. الآن تُقرأ كأثر مطاط وليست بقعاً سوداء.
+* **لمعان السيارة صار طبيعياً**: كان سطوع اللمعة غير مُعايَر (يصل ×4) فتحترق النقاط إلى الأبيض — عُزلت اللمعة بـ `spec/(1+spec)`، وسُقف الانعكاس عند 0.72، وأُضيف «كتف ناعم» فوق 0.78 يمنع أي قناة لونية من الوصول إلى الأبيض الصافي، مع تعتيم الزجاج والطلاء اللامع.
+* **السائق صار يبدو إنساناً**: المقعد كان على بعد 0.80 م من المقود وطول الذراع 0.58 م فقط، فكانت الذراعان ممدودتين كالتمثال، والدواسات كانت خلف المقود (المحور الأمامي للسيارة +z) فكانت الساقان للخلف. أُعيد اشتقاق المقعد والدواسات من مواضع عجلات السيارة والمقود الحقيقي (المقعد 0.58 م خلف المقود، الدواسات 0.16 م أمامه) فانثنى الكوعان طبيعياً، وأُضيفت مفاصل (كتف، مرفق، رُكبة، كاحل، فك، أذنان) و**حزام أمان بإبزيم** على الصدر وشعر يغطي القفا — ~6300 مثلث تُقرأ كشخص لا كمجسّم.
+* **الرجوع للخلف صار ممكناً**: ترس **R** حقيقي — اضغط الفرامل والسيارة واقفة (أقل من 1.2 م/ث) فترجع للخلف، ويخرج من الترس فوراً عند الضغط على الوقود، بحدّ سرعة 32 كم/س، ومؤشر الترس يظهر **R** باللون الكهرماني.
+* **حواجز حقيقية**: بدل المكعبات الحمراء والبيضاء — حاجز فولاذي مموّج بثلاث طبقات مع أعمدة.
+* **سيارات الخصوم لا تتوقف**: كان عدّاد «العلوق» يستخدم نفس حقل عدّاد الخروج فيُصفَّر كل إطار، فبقيت 4 سيارات من 6 واقفة عند الحائط طوال السباق. الآن لها عدّاد مستقل، والسيارة التي تعلق عند الحائط **ترجع للخلف** بتوجيه معاكس ثم تنطلق — **أكملت السيارات الست 3 لفات** (من 345.3 إلى 365.3 ثانية، بفارق 20 ثانية).
 
 **الجديد في 2.1 (إصلاحات اختبار الهاتف):**
 

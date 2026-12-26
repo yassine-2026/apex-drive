@@ -387,14 +387,14 @@ def bake_road_markings():
     h, w = img.shape[:2]
     img = img.astype(np.float32)
     # الأسفلت الحقيقي قد يكون فاتحاً/غامقاً — نعيد ضبطه لإضاءة اللعبة
-    img = np.clip((img - 60.0) * 0.92 + 52.0, 0, 255)
+    img = np.clip((img - 58.0) * 0.86 + 34.0, 0, 255)   # أسفلت أغمق وأقرب للواقع
     img = blur3(img, 2)
-    white = np.array([214.0, 214.0, 206.0], dtype=np.float32)
+    white = np.array([198.0, 198.0, 190.0], dtype=np.float32)
     x = np.arange(w)
     # حافتان (الطريق يمتد على كامل العرض)
     for c0, c1 in [(0.020, 0.045), (0.955, 0.980)]:
         m = (x >= c0 * w) & (x < c1 * w)
-        img[:, m, :] = img[:, m, :] * 0.25 + white * 0.75
+        img[:, m, :] = img[:, m, :] * 0.42 + white * 0.58
     # منتصف متقطع: دورتان في التكرار — خط 3 م وفراغ 6 م (تكرار النسيج كل 18 م)
     m = (x > 0.490 * w) & (x < 0.510 * w)
     y = np.arange(h)

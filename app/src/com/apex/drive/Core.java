@@ -259,7 +259,8 @@ final class Core {
         }
     }
 
-    static final class Input { float steer, throttle, brake, hand; boolean auto = true; }
+    /** allowRev: الرجوع للخلف مسموح فقط لقائد حقيقي أثناء السباق (ليس للـAI ولا في القوائم). */
+    static final class Input { float steer, throttle, brake, hand; boolean auto = true, allowRev = false; }
     static final class Assist { boolean abs = true, tcs = true, esp = true; }
 
     /* ==================================================================
@@ -273,6 +274,8 @@ final class Core {
         float vx, vz;                // سرعة عالمية (للكاميرا والتصادم)
         float ax, ay;                // تسارعات (مُرشَّحة)
         float steerAngle, throttle, brake, hand;
+        boolean inReverse;
+        float revHold = 0f;
         int gear = 1; float rpm, shiftTimer;
         float axF, ayF;              // تسارع مُرشَّح لنقل الحمل
         // عجلات: 0=أمامي يسار، 1=أمامي يمين، 2=خلفي يسار، 3=خلفي يمين
@@ -309,7 +312,7 @@ final class Core {
             h = track.headingAt(s0);
             u = v = r = 0; vx = vz = 0; ax = ay = axF = ayF = 0;
             gear = 1; rpm = spec.idle; shiftTimer = 0;
-            steerAngle = 0; throttle = 0; brake = 0; hand = 0;
+            steerAngle = 0; throttle = 0; brake = 0; hand = 0; inReverse = false;
             s = ((s0 % track.length) + track.length) % track.length;
             off = off0; lapDist = 0; lap = 0; travelled = 0;
             impact = 0; scrape = 0; driftScore = 0; driftActive = 0;
@@ -330,6 +333,7 @@ final class Core {
         }
 
         float gearRatio() {
+            if (inReverse) return -3.40f * spec.finalDrive;      // ترس الرجوع
             int g = (int) clamp((float) gear, 1f, (float) spec.gears.length) - 1;
             g = Math.max(0, Math.min(spec.gears.length - 1, g));
             return spec.gears[g] * spec.finalDrive;
@@ -405,10 +409,19 @@ final class Core {
                 if (driven) { avgOmegaDriven += omega[i]; nd++; }
             }
             if (nd > 0) avgOmegaDriven /= nd;
-            float rpmWheel = Math.abs(avgOmegaDriven) / TAU * gearRatio() * 60f;
+            float rpmWheel = Math.abs(avgOmegaDriven) / TAU * Math.abs(gearRatio()) * 60f;
             rpm = clamp(Math.max(sp.idle, rpmWheel), sp.idle, sp.redline);
 
+            // ---- ترس الرجوع: اضغط الفرامل والسيارة واقفة → تمشي للخلف. دواسة الوقود تعيدك للأمام.
             if (in.auto && shiftTimer <= 0) {
+                if (in.allowRev && !inReverse && speed() < 1.2f && brake > 0.30f && throttle < 0.08f) {
+                    inReverse = true; gear = 1; shiftTimer = 0.12f; revHold = 0.35f;
+                } else if (inReverse && (throttle > 0.08f || u > 1.6f)) {
+                    inReverse = false; gear = 1; shiftTimer = 0.12f;
+                }
+            }
+            if (inReverse) revHold = Math.max(0f, revHold - dt);
+            if (in.auto && shiftTimer <= 0 && !inReverse) {
                 if (rpm > sp.redline - 420 && gear < sp.gears.length) { gear++; shiftTimer = 0.20f; }
                 else if (rpm < 3100 && gear > 1) { gear--; shiftTimer = 0.14f; }
             }
@@ -418,9 +431,12 @@ final class Core {
             float muF = sp.muF * surf, muR = sp.muR * surf;
 
             // ---- TCS: قطع عزم عند فرط دوران العجلات المدفوعة
-            float engineTorque = torqueAt(rpm) * throttle * (shiftTimer > 0 ? 0.15f : 1f);
+            float driveIn = inReverse ? brake : throttle;
+            if (inReverse && u < -9f) driveIn = 0f;              // حدّ سرعة الرجوع
+            float engineTorque = torqueAt(rpm) * driveIn * (shiftTimer > 0 ? 0.15f : 1f);
+            if (inReverse) engineTorque *= 0.72f;
             tcsOn = false;
-            if (as.tcs && throttle > 0.05f) {
+            if (as.tcs && driveIn > 0.05f) {
                 float maxSlip = 0;
                 for (int i = 0; i < 4; i++) if (sp.awd || i >= 2) maxSlip = Math.max(maxSlip, slipRatio[i]);
                 if (maxSlip > 0.16f) {
@@ -430,7 +446,7 @@ final class Core {
                 }
             }
             // مضاعف انطلاق (قابض/محوّل عزم): يضاعف العزم عند السرعات المنخفضة في الترس الأول
-            float launch = (gear == 1) ? clamp(1.90f - speed() / 26f, 1.0f, 1.90f) : 1.0f;
+            float launch = (gear == 1 && !inReverse) ? clamp(1.90f - speed() / 26f, 1.0f, 1.90f) : 1.0f;
             float axleTorque = engineTorque * gearRatio() * sp.eff * launch;
 
             // ---- ESP: كبح انتقائي + قطع عزم عند فرط الدوران
@@ -457,7 +473,8 @@ final class Core {
             // ---- عزم الفرامل على العجلات
             for (int i = 0; i < 4; i++) {
                 boolean front = i < 2;
-                brakeTorque[i] += brake * (front ? sp.brakeF : sp.brakeR) * (front ? brakeBias : (1 - brakeBias)) * 2f;
+                float pedalBrake = inReverse ? 0f : brake;
+                brakeTorque[i] += pedalBrake * (front ? sp.brakeF : sp.brakeR) * (front ? brakeBias : (1 - brakeBias)) * 2f;
                 if (!front) brakeTorque[i] += hand * sp.handbrake;
             }
 
@@ -523,7 +540,7 @@ final class Core {
 
                     // عزم الفرملة مع تعديل ABS
                     float bt = brakeTorque[i];
-                    if (as.abs && brake > 0.05f && Math.abs(kappa) > 0.17f && Math.abs(omega[i]) > 0.8f) {
+                    if (as.abs && (brake > 0.05f || inReverse) && Math.abs(kappa) > 0.17f && Math.abs(omega[i]) > 0.8f) {
                         bt *= clamp(1f - (Math.abs(kappa) - 0.17f) * 3.0f, 0.16f, 1f);
                         absOn = true;
                     }
@@ -538,7 +555,7 @@ final class Core {
                     fx0 = peak * magic(kappa, 11.5f, 1.62f, 0.92f);
                     mag = (float) Math.hypot(fx0 / peak, fy0 / peak);
                     if (mag > 1f) { fx0 /= mag; fy0 /= mag; }
-                    if (Math.abs(omega[i]) < 0.25f && throttle < 0.02f && brake > 0.3f) omega[i] = 0;
+                    if (Math.abs(omega[i]) < 0.25f && driveIn < 0.02f && brake > 0.3f && !inReverse) omega[i] = 0;
 
                     fxW[i] = fx0;
                     fybW[i] = -fx0 * sd + fy0 * cd;
@@ -558,12 +575,12 @@ final class Core {
                 dbg[i] = fx0; dbg[4 + i] = fy0;
                 spin[i] += omega[i] * dt;
             }
-            if (brake < 0.05f) absOn = false;
+            if (brake < 0.05f && !inReverse) absOn = false;
 
             // ---- مقاومة هوائية + دحرجة + ميل
             float drag = 0.5f * RHO * sp.CdA * u * Math.abs(u);
             float roll = 0.016f * m * G * sign(u);
-            float engineBrake = (throttle < 0.05f && Math.abs(u) > 1f) ? 0.10f * m * G * sign(u) : 0f;
+            float engineBrake = (driveIn < 0.05f && Math.abs(u) > 1f) ? 0.10f * m * G * sign(u) : 0f;
             float FxTotal = Fx - drag - roll - engineBrake + gSlope;
             dbg[8] = Fx; dbg[9] = driveTorque[2]; dbg[10] = brakeTorque[2]; dbg[11] = engineTorque;
             dbg[12] = axleTorque; dbg[13] = rpm;
@@ -665,22 +682,25 @@ final class Core {
        ================================================================== */
     static final class AIDriver {
         Car car; float skill, lineOffset = 0, aggro;
-        float offT, wrongT;
+        float offT, wrongT, stuckT, revT;
         AIDriver(Car c, float skill) { car = c; this.skill = skill; aggro = 0.6f; }
 
         void update(float dt, java.util.List<Car> cars) {
             Car c = car; Track t = c.track;
             float L = t.length, step = t.step;
 
-            if (c.speed() < 2.2f) {
-                offT += dt;
-                if (offT > 3.0f) {
-                    int lap = c.lap; float ld = c.lapDist;
-                    c.reset(c.s, 0); c.lap = lap; c.lapDist = ld;
-                    c.u = 9; c.gear = 2; c.rpm = c.spec.idle + 1200;
-                    offT = 0; lineOffset = 0;
-                }
-            } else offT = 0;
+            // ---- عداد توقّف مستقل عن offT (الخلط بينهما كان يمنع الاستعادة نهائياً
+            //      فتبقى بعض السيارات واقفة عند الحائط طوال السباق)
+            if (c.speed() < 2.2f) stuckT += dt; else stuckT = 0f;
+            boolean nearWall = Math.abs(c.off) > t.half - 1.0f;
+            if (revT > 0f) revT -= dt;
+            else if (stuckT > 1.6f && nearWall && c.speed() < 2.2f) revT = 1.25f;   // تراجع للخلف للخروج
+            if (stuckT > 5.0f) {
+                int lap = c.lap; float ld = c.lapDist;
+                c.reset(c.s, 0); c.lap = lap; c.lapDist = ld;
+                c.u = 9; c.gear = 2; c.rpm = c.spec.idle + 1200;
+                stuckT = 0; revT = 0; lineOffset = 0;
+            }
 
             float spd = c.speed();
             // خط السباق
@@ -753,8 +773,15 @@ final class Core {
             if (spd > vTarget + 2.5f) brk = 1;
             if (Math.abs(c.off) > t.half - 0.5f) { thr = Math.min(thr, 0.35f); brk = Math.max(brk, 0.05f); }
 
+            if (revT > 0f) {
+                // استعادة: يرجع للخلف مع عكس التوجيه ثم يعود
+                c.input.steer = clamp(-steer, -1f, 1f);
+                c.input.throttle = 0f; c.input.brake = 1f;
+                c.input.hand = 0f; c.input.auto = true; c.input.allowRev = true;
+                return;
+            }
             c.input.steer = steer; c.input.throttle = thr; c.input.brake = brk;
-            c.input.hand = 0; c.input.auto = true;
+            c.input.hand = 0; c.input.auto = true; c.input.allowRev = false;
         }
     }
 }

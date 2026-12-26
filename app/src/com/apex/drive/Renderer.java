@@ -354,23 +354,54 @@ public class Renderer implements GLSurfaceView.Renderer {
             "  vec3 F=F0+(vec3(1.0)-F0)*pow(1.0-NdotV,5.0);\n" +
             "  vec3 R=reflect(-V,N);\n" +
             "  float up=clamp(R.y*0.5+0.5,0.0,1.0);\n" +
-            "  vec3 env=mix(vec3(0.30,0.28,0.25),vec3(0.62,0.74,0.98),up)*1.95;\n" +
-            "  env+=vec3(1.0,0.74,0.44)*pow(max(dot(R,L),0.0),22.0)*2.4;\n" +
+            "  vec3 env=mix(vec3(0.30,0.28,0.25),vec3(0.62,0.74,0.98),up)*1.02;\n" +
+            "  env+=vec3(1.0,0.74,0.44)*pow(max(dot(R,L),0.0),26.0)*1.15;\n" +
             "  vec3 diff=base.rgb*(1.0-metal*0.85);\n" +
             "  float shin=exp2(11.0*(1.0-rough));\n" +
             "  vec3 H=normalize(L+V);\n" +
             "  float spec=pow(max(dot(N,H),0.0),shin)*(shin+8.0)/22.0;\n" +
             "  float rim=pow(1.0-NdotV,3.0);\n" +
-            "  vec3 col=diff*(0.44+0.62*ndl)*vec3(1.06,1.00,0.93)\n" +
+            "  float clear=clamp((0.16-rough)*5.2,0.0,1.0)*(1.0-metal*0.75);\n" +   // زجاج/طلاء لامع
+            "  vec3 refl=F*env*(0.58-rough*0.26);\n" +            // انعكاس مضبوط: لا يشبّع أبيض
+            "  refl=min(refl,vec3(0.72));\n" +
+            "  vec3 specC=vec3(1.0,0.95,0.88)*spec*0.26*(0.35+0.65*metal);\n" +
+            "  specC=specC/(vec3(1.0)+specC);\n" +                     // عزل اللمعة (لا أبيض محروق)
+            "  vec3 col=diff*(0.48+0.58*ndl)*vec3(1.05,1.00,0.94)\n" +
             "          +diff*vec3(0.13,0.15,0.21)*max(N.y,0.0)\n" +
-            "          +F*env*(1.30-rough*0.55)\n" +
-            "          +env*rim*0.55\n" +
-            "          +vec3(1.0,0.90,0.72)*spec*0.75*(0.35+0.65*metal)\n" +
+            "          +refl\n" +
+            "          +env*rim*0.09\n" +
+            "          +specC\n" +
             "          +uEmis;\n" +
+            "  col*=mix(1.0,0.62,clear);\n" +
+            "  if(col.r>0.78||col.g>0.78||col.b>0.78){ vec3 k=max(col-vec3(0.78),vec3(0.0)); col=min(col,vec3(0.78))+k/(vec3(1.0)+k*2.2); }\n" +
             "  float d=length(uCam-vW);\n" +
             "  float f=1.0-exp(-pow(d*uFogD,2.0));\n" +
             "  col=mix(col,uFogC,clamp(f,0.0,0.97));\n" +
             "  oc=vec4(col,a);\n" +
+            "}";
+
+    /* ---- آثار إطارات شبه شفافة بحواف ناعمة (كانت مستطيلات سوداء معتمة) ---- */
+    static final String VS_SKID = "#version 300 es\n" +
+            "layout(location=0) in vec3 aPos;\n" +
+            "layout(location=1) in vec2 aUV;\n" +
+            "layout(location=2) in float aA;\n" +
+            "uniform mat4 uProj,uView;\n" +
+            "out vec2 vUV; out float vA; out vec3 vW;\n" +
+            "void main(){ vUV=aUV; vA=aA; vW=aPos; gl_Position=uProj*uView*vec4(aPos,1.0); }";
+
+    static final String FS_SKID = "#version 300 es\n" +
+            "precision highp float;\n" +
+            "in vec2 vUV; in float vA; in vec3 vW;\n" +
+            "uniform vec3 uCam,uFogC; uniform float uFogD;\n" +
+            "out vec4 oc;\n" +
+            "void main(){\n" +
+            "  float edge=1.0-smoothstep(0.30,0.5,abs(vUV.x-0.5));\n" +   // تلاشي عند الحافتين
+            "  float a=vA*edge;\n" +
+            "  if(a<0.01) discard;\n" +
+            "  float d=length(uCam-vW);\n" +
+            "  float f=1.0-exp(-pow(d*uFogD,2.0));\n" +
+            "  vec3 c=mix(vec3(0.075,0.072,0.070),uFogC,clamp(f,0.0,0.85));\n" +
+            "  oc=vec4(c,a);\n" +
             "}";
 
     /* ---- ظلال ناعمة حقيقية + دخان: قناع إشعاعي في الشيدر (لا مستطيلات سوداء) ---- */
@@ -414,7 +445,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             "void main(){\n" +
             "  vec4 tx=texture(uTex,vUV);\n" +
             "  if(tx.a<0.35) discard;\n" +
-            "  vec3 base=tx.rgb*vT;\n" +
+            "  vec3 base=tx.rgb*vT*vec3(0.74,1.00,0.62);\n" +
             "  vec3 L=normalize(uSun);\n" +
             "  float ndl=0.62+0.38*abs(L.y);\n" +
             "  vec3 col=base*(0.55+0.75*ndl)*vec3(1.05,1.00,0.92)*1.05;\n" +
@@ -491,6 +522,13 @@ public class Renderer implements GLSurfaceView.Renderer {
         soFogC = GLES30.glGetUniformLocation(progSoft, "uFogC");
         soFogD = GLES30.glGetUniformLocation(progSoft, "uFogD");
         soSoft = GLES30.glGetUniformLocation(progSoft, "uSoft");
+
+        progSkid = compile(VS_SKID, FS_SKID);
+        skProj = GLES30.glGetUniformLocation(progSkid, "uProj");
+        skView = GLES30.glGetUniformLocation(progSkid, "uView");
+        skCam = GLES30.glGetUniformLocation(progSkid, "uCam");
+        skFogC = GLES30.glGetUniformLocation(progSkid, "uFogC");
+        skFogD = GLES30.glGetUniformLocation(progSkid, "uFogD");
 
         progVeg = compile(VS_VEG, FS_VEG);
         veProj = GLES30.glGetUniformLocation(progVeg, "uProj");
@@ -726,18 +764,33 @@ public class Renderer implements GLSurfaceView.Renderer {
             }
         }
 
-        // ---- الحواجز المعدنية على الجانبين
-        for (int i = 0; i < t.N; i += 2) {
-            int j = (i + 2) % t.N;
+        // ---- حاجز معدني حقيقي (W-beam) + أعمدة — بدل الكتل الحمراء/البيضاء
+        {
+            float[] steel = {0.56f, 0.575f, 0.60f};
+            float[] post = {0.30f, 0.31f, 0.33f};
+            float o = t.wall - 0.45f;
             for (int sgn = -1; sgn <= 1; sgn += 2) {
-                float o = t.wall * sgn;
-                float yaw = (float) Math.atan2(t.TX[i], t.TZ[i]);
-                float[] cc = ((i / 10) % 2 == 0)
-                        ? new float[]{0.62f, 0.14f, 0.12f} : new float[]{0.76f, 0.76f, 0.74f};
-                mb.boxRot(t.PX[i] + t.NX[i] * o, t.PY[i] + 0.42f, t.PZ[i] + t.NZ[i] * o,
-                        t.step * 2.6f, 0.84f, 0.26f, yaw, cc);
-                mb.boxRot(t.PX[i] + t.NX[i] * o, t.PY[i] + 0.88f, t.PZ[i] + t.NZ[i] * o,
-                        t.step * 2.6f, 0.07f, 0.32f, yaw, new float[]{0.52f, 0.53f, 0.56f});
+                float off = o * sgn;
+                for (int i = 0; i < t.N; i++) {
+                    int j = (i + 1) % t.N;
+                    float ax = t.PX[i] + t.NX[i] * off, az = t.PZ[i] + t.NZ[i] * off;
+                    float bx = t.PX[j] + t.NX[j] * off, bz = t.PZ[j] + t.NZ[j] * off;
+                    float ay = t.PY[i] - 0.10f, by = t.PY[j] - 0.10f;
+                    // حزام معدني بارتفاع 34 سم وثلاث طبقات (يعطي انعكاساً جانبياً)
+                    for (int k = 0; k < 3; k++) {
+                        float h0 = 0.42f + k * 0.115f, h1 = h0 + 0.105f;
+                        float[] c2 = (k == 1) ? new float[]{steel[0] * 0.86f, steel[1] * 0.86f, steel[2] * 0.88f} : steel;
+                        float[] p0 = {ax, ay + h0, az}, p1 = {bx, by + h0, bz};
+                        float[] p2 = {bx, by + h1, bz}, p3 = {ax, ay + h1, az};
+                        mb.quad(p0, p1, p2, p3, c2);
+                    }
+                }
+                // أعمدة كل 4 أمتار
+                for (int i = 0; i < t.N; i += 2) {
+                    float yaw = (float) Math.atan2(t.TX[i], t.TZ[i]);
+                    mb.boxRot(t.PX[i] + t.NX[i] * off, t.PY[i] + 0.30f, t.PZ[i] + t.NZ[i] * off,
+                            0.12f, 0.82f, 0.16f, yaw, post);
+                }
             }
         }
 
@@ -1078,48 +1131,72 @@ public class Renderer implements GLSurfaceView.Renderer {
         if (len < 0.02f || len > 6f) return;
         float nx = -dz / len * w * 0.5f, nz = dx / len * w * 0.5f;
         float y = yBase + 0.03f;
-        float shade = 1f - alpha * 0.75f;
-        float[] c = {0.06f * shade + 0.02f, 0.06f * shade + 0.02f, 0.07f * shade + 0.02f};
-        float[] a = {x0 + nx, y, z0 + nz}, b = {x1 + nx, y, z1 + nz};
-        float[] cc = {x1 - nx, y, z1 - nz}, d = {x0 - nx, y, z0 - nz};
-        float[] tri = {a[0], a[1], a[2], 0, 1, 0, c[0], c[1], c[2],
-                b[0], b[1], b[2], 0, 1, 0, c[0], c[1], c[2],
-                cc[0], cc[1], cc[2], 0, 1, 0, c[0], c[1], c[2],
-                a[0], a[1], a[2], 0, 1, 0, c[0], c[1], c[2],
-                cc[0], cc[1], cc[2], 0, 1, 0, c[0], c[1], c[2],
-                d[0], d[1], d[2], 0, 1, 0, c[0], c[1], c[2]};
-        skidBuf.position(skidCursor * 54);
-        skidBuf.put(tri);
+        float a = Core.clamp(alpha, 0.05f, 0.55f);
+        float[] v = {
+                x0 + nx, y, z0 + nz, 0f, 0f, a,
+                x1 + nx, y, z1 + nz, 0f, 1f, a,
+                x1 - nx, y, z1 - nz, 1f, 1f, a,
+                x0 + nx, y, z0 + nz, 0f, 0f, a,
+                x1 - nx, y, z1 - nz, 1f, 1f, a,
+                x0 - nx, y, z0 - nz, 1f, 0f, a,
+        };
+        int slot = skidCursor;
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, skidVbo);
-        skidBuf.position(skidCursor * 54);
-        GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, skidCursor * 54 * 4, 54 * 4, skidBuf);
-        skidCursor = (skidCursor + 1) % skidCapQuads;
+        skidBuf.position(slot * 36);
+        skidBuf.put(v);
+        skidBuf.position(slot * 36);
+        skidBuf.limit((slot + 1) * 36);
+        GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, slot * 36 * 4, 36 * 4, skidBuf);
+        skidBuf.limit(skidBuf.capacity());
+        skidCursor = (slot + 1) % skidCapQuads;
+        skidWritten = Math.min(skidCapQuads, Math.max(skidWritten, slot + 1));
     }
 
     void drawSkids() {
-        GLES30.glUniform1f(uUnlit, 1f);
-        GLES30.glUniform1f(uSpec, 0f);
-        Matrix.setIdentityM(model, 0);
-        GLES30.glUniformMatrix4fv(uModel, 1, false, model, 0);
-        bindMesh(skidVbo);
-        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, skidCapQuads * 6);
+        if (skidVbo == 0 || progSkid == 0 || skidWritten == 0) return;
+        GLES30.glUseProgram(progSkid);
+        GLES30.glUniformMatrix4fv(skProj, 1, false, proj, 0);
+        GLES30.glUniformMatrix4fv(skView, 1, false, view, 0);
+        GLES30.glUniform3f(skCam, game.cam[0], game.cam[1], game.cam[2]);
+        GLES30.glUniform3f(skFogC, FOG[0], FOG[1], FOG[2]);
+        GLES30.glUniform1f(skFogD, FOGDENS);
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, skidVbo);
+        int st = 6 * 4;
+        GLES30.glEnableVertexAttribArray(0);
+        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, st, 0);
+        GLES30.glEnableVertexAttribArray(1);
+        GLES30.glVertexAttribPointer(1, 2, GLES30.GL_FLOAT, false, st, 12);
+        GLES30.glEnableVertexAttribArray(2);
+        GLES30.glVertexAttribPointer(2, 1, GLES30.GL_FLOAT, false, st, 20);
+        GLES30.glEnable(GLES30.GL_BLEND);
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA);
+        GLES30.glDepthMask(false);
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, skidWritten * 6);
+        GLES30.glDepthMask(true);
+        GLES30.glDisable(GLES30.GL_BLEND);
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0);
     }
 
-    int progSoft, progVeg;
+    /* ---- برامج وموارد إضافية (ظل ناعم/آثار إطارات/نبات/سائق) ---- */
+    int progSoft, progVeg, progSkid;
     int soProj, soView, soCam, soFogC, soFogD, soSoft;
+    int skProj, skView, skCam, skFogC, skFogD;
     int veProj, veView, veSun, veCam, veFogC, veFogD, veTex;
-    int softVbo, softCapVerts = 6000;
+    int softVbo, softCapVerts = 6000, softN = 0;
     java.nio.FloatBuffer softBuf;
-    int vegVbo, vegCount;
+    int vegVbo = 0, vegCount = 0, texVeg = 0;
+    int skidWritten = 0;
     final float[] frustum = new float[24];
     final float[] vpTmp = new float[16];
+    final Driver[] drivers = new Driver[3];
+    final MeshBuilder drvMb = new MeshBuilder();
+    int drvVbo = 0;
+    java.nio.FloatBuffer drvBuf;
 
     float[] camArr = new float[3];
     int carIdxCounter = 0;
 
     /* ================= ظلال ناعمة + دخان (شيدر بقناع إشعاعي) ================= */
-    int softN = 0;
-
     void softQuad(float cx, float cy, float cz, float rx, float rz, float yaw,
                   float r, float g, float b, float a) {
         if (softN + 6 > softCapVerts) return;
@@ -1167,9 +1244,9 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glUniform3f(uFogC, FOG[0], FOG[1], FOG[2]);
         GLES30.glUniform1f(uFogD, FOGDENS);
         GLES30.glUniform1f(uUnlit, 0f);
-        GLES30.glUniform1f(uSpec, 0.25f);
+        GLES30.glUniform1f(uSpec, 0.08f);
         for (Core.Car c : game.cars) {
-            if (!nearCamera(c, 32f)) continue;
+            if (!nearCamera(c, 16f)) continue;
             int ci = specIndex(c);
             Driver d = drivers[ci];
             if (d == null) {
@@ -1244,13 +1321,6 @@ public class Renderer implements GLSurfaceView.Renderer {
     }
 
     /* ================= الشجر (Poly Haven) ================= */
-    int texVeg = 0;
-
-    /* ================= السائق المتحرّك ================= */
-    final Driver[] drivers = new Driver[3];
-    final MeshBuilder drvMb = new MeshBuilder();
-    int drvVbo = 0;
-    java.nio.FloatBuffer drvBuf;
 
     static float hash2(int x, int z) {
         int h = x * 374761393 + z * 668265263;
@@ -1302,7 +1372,7 @@ public class Renderer implements GLSurfaceView.Renderer {
                 float jx = x + (hash2(ix, iz) - 0.5f) * step * 0.95f;
                 float jz = z + (hash2(ix + 977, iz - 331) - 0.5f) * step * 0.95f;
                 float forest = vnoise(jx / 210f, jz / 210f) * 0.65f + vnoise(jx / 70f, jz / 70f) * 0.35f;
-                float dens = Core.clamp((forest - 0.40f) * 1.9f, 0f, 1f);
+                float dens = Core.clamp((forest - 0.34f) * 2.1f, 0f, 1f);
                 if (hash2(ix + 51, iz + 17) > dens * 0.92f) continue;
                 float y = terr.heightAt(jx, jz);
                 if (Float.isNaN(y)) continue;
@@ -1320,7 +1390,7 @@ public class Renderer implements GLSurfaceView.Renderer {
                 float near = Math.max(15f, step * 0.9f);
                 if (dmin < near) continue;
                 if (dmin < near * 2f && hash2(ix - 91, iz + 44) > 0.45f) continue;
-                float hgt = (4.2f + hash2(ix * 3, iz * 7) * 7.5f) * scale;
+                float hgt = (5.0f + hash2(ix * 3, iz * 7) * 8.5f) * scale;
                 hgt *= 0.85f + Math.min(0.35f, (dmin - near) / 220f);
                 float wid = hgt * 0.433f;
                 float tint = 0.80f + hash2(ix + 7, iz + 13) * 0.42f;

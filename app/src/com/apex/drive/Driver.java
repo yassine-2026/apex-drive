@@ -17,16 +17,27 @@ package com.apex.drive;
 final class Driver {
 
     /* ---- أبعاد الجسم (متر) ---- */
-    static final float TORSO_R = 0.135f, ARM_R = 0.052f, FORE_R = 0.045f, THIGH_R = 0.072f,
-            SHIN_R = 0.058f, HEAD_R = 0.103f, HAND_L = 0.085f, FOOT_L = 0.24f;
+    static final float TORSO_R = 0.140f, ARM_R = 0.060f, FORE_R = 0.050f, THIGH_R = 0.076f,
+            SHIN_R = 0.060f, HEAD_R = 0.103f, HAND_L = 0.085f, FOOT_L = 0.135f;
+    /** مسافة المقعد خلف مركز المقود. المحور الأمامي للسيارة هو +z (العجلات الأمامية z=+1.32).
+     *  0.58 تجعل المسافة كتف→مقود ≈ 0.50 م أي أن الذراع تنثني قليلاً كما في الواقع
+     *  (0.80 السابقة كانت تمدّ الذراعين كالتمثال لأن طول الذراع 0.58 م فقط). */
+    static final float SEAT_BACK = 0.58f;
+    /** ارتفاع المقعد تحت مركز المقود. */
+    static final float SEAT_DROP = 0.36f;
+    /** الدواسات أمام المقود. */
+    static final float PEDAL_FWD = 0.16f;
 
     /* ---- ألوان (تُغذّى للشيدر كما هي) ---- */
-    static final float[] SKIN = {0.72f, 0.55f, 0.44f};
-    static final float[] SUIT = {0.20f, 0.21f, 0.24f};
-    static final float[] SUIT2 = {0.26f, 0.27f, 0.31f};
-    static final float[] GLOVE = {0.13f, 0.13f, 0.15f};
+    static final float[] SKIN = {0.50f, 0.385f, 0.315f};
+    static final float[] SUIT = {0.105f, 0.115f, 0.135f};
+    static final float[] SUIT2 = {0.145f, 0.155f, 0.185f};
+    static final float[] GLOVE = {0.065f, 0.065f, 0.075f};
     static final float[] SHOE = {0.06f, 0.06f, 0.07f};
-    static final float[] HAIR = {0.10f, 0.08f, 0.07f};
+    static final float[] HAIR = {0.045f, 0.035f, 0.030f};
+    static final float[] BELT = {0.130f, 0.038f, 0.040f};       // حزام أمان داكن
+    static final float[] BUCKLE = {0.32f, 0.33f, 0.35f};        // إبزيم معدني
+    static final float[] BROW = {0.085f, 0.070f, 0.062f};
 
     /* ---- موضع المقود وناقل الحركة في كل سيارة (من مجسم glTF) ---- */
     float wheelX = 0.36f, wheelY = 0.78f, wheelZ = 0.25f;   // مركز المقود
@@ -53,15 +64,15 @@ final class Driver {
     void build(Renderer.MeshBuilder mb, Core.Car c, boolean hideHead) {
         // ---------- الهيكل الأساسي في الفراغ المحلي ----------
         float hx = wheelX;                     // محور السيارة الجانبي (مقعد السائق يسار)
-        float hipY = wheelY - 0.44f; if (hipY < 0.22f) hipY = 0.22f;
-        float hipZ = wheelZ - 0.80f;
+        float hipY = wheelY - SEAT_DROP; if (hipY < 0.24f) hipY = 0.24f;
+        float hipZ = wheelZ - SEAT_BACK;
 
         // ميل الجذع مع التسارع + التوجيه
         float leanLat = Core.clamp(-c.ay * 0.012f, -0.10f, 0.10f);
         float leanLong = Core.clamp(c.ax * 0.010f, -0.09f, 0.09f);
         float[] hip = {hx, hipY, hipZ};
-        float[] chest = {hx - leanLat * 0.35f, hipY + 0.44f, hipZ - 0.03f + leanLong * 0.25f};
-        float[] shoulderC = {chest[0], hipY + 0.55f, chest[2] - 0.01f};
+        float[] chest = {hx - leanLat * 0.35f, hipY + 0.44f, hipZ + 0.05f - leanLong * 0.25f};
+        float[] shoulderC = {chest[0], hipY + 0.545f, chest[2] + 0.02f};
 
         // الرأس: يلتفت مع التوجيه
         float headYaw = Core.clamp(c.steerAngle * 0.55f, -0.30f, 0.30f);
@@ -87,7 +98,7 @@ final class Driver {
         // ---------- الأرجل على الدواسات ----------
         float thr = c.throttle, brk = c.brake;
         // الدواسة اليمنى للوقود، واليسرى للفرامل (ناقل حركة أوتوماتيكي في اللعبة)
-        float pedZ = wheelZ - 1.02f, pedY = 0.10f;
+        float pedZ = wheelZ + PEDAL_FWD, pedY = 0.12f;
         float[] footR = {hx + 0.14f, pedY - thr * 0.05f, pedZ + thr * 0.05f};
         float[] footL = {hx - 0.16f, pedY - brk * 0.05f, pedZ + brk * 0.05f};
         float[] ankleR = {footR[0], footR[1] + 0.075f, footR[2] - 0.085f};
@@ -104,10 +115,13 @@ final class Driver {
         // ================= الرسم =================
         if (!hideHead) {
             // الحوض والجذع
-            capsule(mb, hip, chest, TORSO_R * 1.12f, TORSO_R, SUIT);
-            sphere(mb, new float[]{hip[0], hip[1] + 0.02f, hip[2]}, TORSO_R * 1.18f, SUIT2);
-            // كتفان
-            capsule(mb, shL, shR, 0.085f, 0.085f, SUIT);
+            capsule(mb, hip, chest, TORSO_R * 1.10f, TORSO_R * 1.02f, SUIT);
+            capsule(mb, chest, shoulderC, TORSO_R * 1.02f, TORSO_R * 1.16f, SUIT);   // صدر أعرض من الخصر
+            sphere(mb, new float[]{hip[0], hip[1] + 0.02f, hip[2]}, TORSO_R * 1.16f, SUIT2);
+            // كتفان مع عضلة دالية (تُخفي وصلات الأسطوانات وتُخرج الشكل عن التمثال)
+            capsule(mb, shL, shR, 0.088f, 0.088f, SUIT);
+            sphere(mb, new float[]{shL[0], shL[1] + 0.005f, shL[2]}, 0.082f, SUIT);
+            sphere(mb, new float[]{shR[0], shR[1] + 0.005f, shR[2]}, 0.082f, SUIT);
             // رقبة
             capsule(mb, shoulderC, neck, 0.052f, 0.048f, SKIN);
             // رأس (كرة مع شعر)
@@ -115,20 +129,52 @@ final class Driver {
             sphereUp(mb, new float[]{head[0], head[1] + HEAD_R * 0.35f, head[2]}, HEAD_R * 0.98f, HAIR);
             // أنف صغير (يحسّن الصورة الجانبية)
             mb.box(head[0], head[1] - 0.005f, head[2] + HEAD_R * 0.92f, 0.035f, 0.045f, 0.045f, SKIN);
+            // فكّ وأذنان: يخرجان الرأس عن شكل الكرة
+            sphere(mb, new float[]{head[0], head[1] - HEAD_R * 0.55f, head[2] + HEAD_R * 0.30f}, HEAD_R * 0.62f, SKIN);
+            sphere(mb, new float[]{head[0] + HEAD_R * 0.98f, head[1] + HEAD_R * 0.02f, head[2]}, HEAD_R * 0.26f, SKIN);
+            sphere(mb, new float[]{head[0] - HEAD_R * 0.98f, head[1] + HEAD_R * 0.02f, head[2]}, HEAD_R * 0.26f, SKIN);
+            // شعر يغطّي القفا والجانبين
+            sphereUp(mb, new float[]{head[0], head[1] + HEAD_R * 0.10f, head[2] - HEAD_R * 0.42f}, HEAD_R * 0.86f, HAIR);
+            // حواجب داكنة خفيفة
+            mb.box(head[0] + HEAD_R * 0.34f, head[1] + HEAD_R * 0.30f, head[2] + HEAD_R * 0.95f,
+                    0.050f, 0.016f, 0.030f, BROW);
+            mb.box(head[0] - HEAD_R * 0.34f, head[1] + HEAD_R * 0.30f, head[2] + HEAD_R * 0.95f,
+                    0.050f, 0.016f, 0.030f, BROW);
+            // ياقة القميص
+            capsule(mb, new float[]{shoulderC[0], shoulderC[1] - 0.02f, shoulderC[2]},
+                    new float[]{neck[0], neck[1] - 0.02f, neck[2]}, 0.075f, 0.060f, SUIT2);
+            // ================= حزام الأمان (أقوى إشارة واقعية داخل المقصورة) =================
+            float[] bTop = {shL[0] + 0.010f, shL[1] + 0.045f, shL[2] + 0.055f};
+            float[] bMid = {chest[0] + 0.020f, hipY + 0.26f, chest[2] + TORSO_R * 0.92f};
+            float[] bBot = {hip[0] - 0.16f, hipY + 0.02f, hip[2] + TORSO_R * 0.80f};
+            capsule(mb, bTop, bMid, 0.026f, 0.026f, BELT);
+            capsule(mb, bMid, bBot, 0.026f, 0.026f, BELT);
+            // حزام الحِجر
+            capsule(mb, new float[]{hip[0] - 0.17f, hipY + 0.03f, hip[2] + TORSO_R * 0.80f},
+                    new float[]{hip[0] + 0.17f, hipY + 0.03f, hip[2] + TORSO_R * 0.80f},
+                    0.026f, 0.026f, BELT);
+            mb.box(bMid[0], bMid[1], bMid[2] + 0.012f, 0.055f, 0.055f, 0.020f, BUCKLE);
         }
         // أرجل
         capsule(mb, new float[]{hx + 0.10f, hipY, hipZ}, kneeR, THIGH_R, SHIN_R, SUIT);
         capsule(mb, kneeR, ankleR, SHIN_R, SHIN_R * 0.78f, SUIT2);
         capsule(mb, new float[]{hx - 0.12f, hipY, hipZ}, kneeL, THIGH_R, SHIN_R, SUIT);
         capsule(mb, kneeL, ankleL, SHIN_R, SHIN_R * 0.78f, SUIT2);
-        // قدمان
+        // قدمان + كاحل يصل الساق بالحذاء
+        capsule(mb, ankleR, new float[]{footR[0], footR[1] + 0.035f, footR[2] + 0.02f}, SHIN_R * 0.62f, 0.045f, SHOE);
+        capsule(mb, ankleL, new float[]{footL[0], footL[1] + 0.035f, footL[2] + 0.02f}, SHIN_R * 0.62f, 0.045f, SHOE);
         foot(mb, footR, 1f);
         foot(mb, footL, -1f);
-        // أذرع
-        capsule(mb, shL, elbL, ARM_R * 1.2f, ARM_R, SUIT);
-        capsule(mb, elbL, handL, FORE_R, FORE_R * 0.85f, SUIT2);
-        capsule(mb, shR, elbR, ARM_R * 1.2f, ARM_R, SUIT);
-        capsule(mb, elbR, handR, FORE_R, FORE_R * 0.85f, SUIT2);
+        // أذرع (مع مفاصل مرفق تكسر استقامة الأسطوانة)
+        capsule(mb, shL, elbL, ARM_R * 1.15f, ARM_R, SUIT);
+        sphere(mb, elbL, ARM_R * 1.02f, SUIT);
+        capsule(mb, elbL, handL, FORE_R, FORE_R * 0.86f, SUIT2);
+        capsule(mb, shR, elbR, ARM_R * 1.15f, ARM_R, SUIT);
+        sphere(mb, elbR, ARM_R * 1.02f, SUIT);
+        capsule(mb, elbR, handR, FORE_R, FORE_R * 0.86f, SUIT2);
+        // رُكب
+        sphere(mb, kneeR, SHIN_R * 1.12f, SUIT2);
+        sphere(mb, kneeL, SHIN_R * 1.12f, SUIT2);
         // أيدي (قفازات) — تُرسم دائماً حتى في كاميرا الكابينة
         sphere(mb, handL, 0.055f, GLOVE);
         sphere(mb, handR, 0.055f, GLOVE);
@@ -146,7 +192,7 @@ final class Driver {
 
     void foot(Renderer.MeshBuilder mb, float[] foot, float side) {
         // قدم + كاحل
-        mb.box(foot[0], foot[1] + 0.035f, foot[2] + 0.06f, 0.095f, 0.07f, FOOT_L, SHOE);
+        mb.box(foot[0], foot[1] + 0.030f, foot[2] + 0.045f, 0.090f, 0.062f, FOOT_L, SHOE);
     }
 
     /**

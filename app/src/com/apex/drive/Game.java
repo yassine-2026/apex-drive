@@ -162,6 +162,7 @@ public class Game {
             in.throttle = 0; in.brake = 1; in.hand = 0;
         }
         in.auto = true;
+        in.allowRev = (phase == PH_RACE);      // لا رجوع في القوائم/الإيقاف المؤقت
 
         for (Core.AIDriver ai : ais) ai.update(dt, cars);
         for (Core.Car c : cars) {

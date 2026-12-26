@@ -368,7 +368,8 @@ public class HudView extends View {
         ps.setColor(frac > 0.88f ? C_RED : C_GOLD);
         c.drawArc(new RectF(gcx - gr, gcy - gr, gcx + gr, gcy + gr), 130, 280 * frac, false, ps);
         ps.setStyle(Paint.Style.FILL);
-        text(c, "" + pl.gear, gcx, gcy + gr * 0.42f, gr * 0.95f, 0xFFFFFFFF, tfBlack, Paint.Align.CENTER);
+        text(c, pl.inReverse ? "R" : ("" + pl.gear), gcx, gcy + gr * 0.42f, gr * 0.95f,
+                pl.inReverse ? 0xFFF2C33D : 0xFFFFFFFF, tfBlack, Paint.Align.CENTER);
         // شريط دورات رفيع أعلى اللوحة
         float bw2 = speedW * 0.80f, bx2 = sp.left + speedW * 0.10f, by2 = sp.top + speedH * 0.14f;
         ps.setColor(0x44000000); c.drawRoundRect(bx2, by2, bx2 + bw2, by2 + 4 * dp, 2 * dp, 2 * dp, ps);
