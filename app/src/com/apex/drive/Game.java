@@ -131,6 +131,7 @@ public class Game {
     static final float FIXED = 1f / 300f;      // 300 هرتز كافية تماماً مع خطوات فرعية 9000Hz
 
     float forcedDt = 0;      // للاختبار على JVM
+    float lastRealDt = 1f / 60f;      // آخر خطوة زمنية حقيقية (للمصيّر والتشخيص)
 
     void update() {
         handleRequests();
@@ -149,20 +150,50 @@ public class Game {
         if (lastNanos == 0) lastNanos = now;
         float dt = (now - lastNanos) / 1e9f;
         lastNanos = now;
-        if (dt > 0.06f) dt = 0.06f;
+        update(dt);
+    }
+
+    /** سقف أمان لخطوة واحدة: قفزة أكبر من نصف ثانية تعني عودة من إيقاف/تعليق، لا إطاراً بطيئاً. */
+    static final float MAX_FRAME_DT = 0.50f;   // سقف أمان فقط عند العودة من إيقاف
+    /** أقصى عدد خطوات فيزيائية في الإطار الواحد (حدّ للتكلفة، لا لزمن اللعبة). */
+    static final int MAX_SUBSTEPS = 32;
+
+    /**
+     * تحديث بزمن حقيقي مقيس.
+     *
+     * العلة التي أُصلحت هنا (كانت تسبب "بطئاً شديداً": 12.9 ث لعبة في 56.8 ث حقيقية ≈ 22%):
+     *   dt = min(dt, 0.06)  ⇒ على جهاز يرسم 3-4 إطارات/ثانية (dt≈0.25-0.33 ث) كان كل إطار
+     *   يقدّم 0.06 ث فقط من الزمن، فيتباطأ المؤقّت والفيزياء معاً بنفس النسبة.
+     *   الإصلاح: لا نقصّ الزمن الحقيقي؛ نوزّعه على خطوات متساوية مجموعها == الزمن الحقيقي.
+     */
+    void update(float rawDt) {
+        handleRequests();
+        if (forcedDt > 0) {
+            if (phase == PH_COUNT) { countdown -= forcedDt; if (countdown <= 0) phase = PH_RACE; }
+            if (phase == PH_RACE) {
+                raceTime += forcedDt;
+                accum += forcedDt;
+                int guard = 0;
+                while (accum >= FIXED && guard++ < 200) { stepPhysics(FIXED); accum -= FIXED; }
+            }
+            updateVisuals(forcedDt);
+            return;
+        }
+        float dt = rawDt;
+        if (!(dt > 0f)) dt = 0f;
+        if (dt > MAX_FRAME_DT) dt = MAX_FRAME_DT;      // عودة من إيقاف فقط
+        lastRealDt = dt;
 
         if (phase == PH_COUNT) {
             countdown -= dt;
-            if (countdown <= 0) { phase = PH_RACE; }
+            if (countdown <= 0) phase = PH_RACE;
         }
         if (phase == PH_RACE) {
-            raceTime += dt;
-            accum += dt;
-            int guard = 0;
-            while (accum >= FIXED && guard++ < 80) {
-                stepPhysics(FIXED);
-                accum -= FIXED;
-            }
+            raceTime += dt;                             // 1 ثانية لعبة == 1 ثانية حقيقية
+            int n = Math.max(1, Math.min(MAX_SUBSTEPS, Math.round(dt / FIXED)));
+            float h = dt / n;                           // مجموع الخطوات == dt بالضبط
+            for (int i = 0; i < n; i++) stepPhysics(h);
+            accum = 0f;
         }
         updateVisuals(dt);
         if (audio != null) audio.update(player, phase == PH_RACE, muted);
@@ -292,8 +323,9 @@ public class Game {
         float fxS = (float) Math.sin(hx), fzS = (float) Math.cos(hx);
         float pitchLook = lookPitchSm;
         if (camMode == 1) {
-            // ===== داخل الكابينة: موضع عين السائق الحقيقي لكل سيارة
-            float ex = player.spec.eye[0], ey = player.spec.eye[1], ez = player.spec.eye[2];
+            // ===== داخل الكابينة: عين السائق (أعلى قليلاً وأبعد عن المقود لرؤية نظيفة)
+            float ex = player.spec.eye[0], ey = player.spec.eye[1] + 0.045f,
+                    ez = player.spec.eye[2] - 0.07f;
             float sh2 = (float) Math.sin(player.h), ch2 = (float) Math.cos(player.h);
             dx = player.x + ch2 * ex + sh2 * ez;
             dy = player.y + ey;
@@ -304,11 +336,12 @@ public class Game {
             tz = dz + fzS * 20f * cp;
             fov = 74f;
         } else if (camMode == 2) {
-            // ===== غطاء المحرك
+            // ===== غطاء المحرك: كانت على ارتفاع 1.16 م وأمام 0.55 م ⇒ داخل شبكة الغطاء نفسها
+            // (ما ظهر في الفيديو كقصّ داخل الهيكل). الآن فوق الغطاء وأقرب للزجاج الأمامي.
             float sh2 = (float) Math.sin(player.h), ch2 = (float) Math.cos(player.h);
-            dx = player.x + sh2 * 0.55f;
-            dy = player.y + 1.16f;
-            dz = player.z + ch2 * 0.55f;
+            dx = player.x + sh2 * 1.05f;
+            dy = player.y + 1.27f;
+            dz = player.z + ch2 * 1.05f;
             float cp = (float) Math.cos(pitchLook);
             tx = dx + fxS * 22f * cp;
             ty = dy + (float) Math.sin(pitchLook) * 22f - 0.45f;
@@ -453,17 +486,35 @@ public class Game {
     }
 
     /* ---------------- ترتيب/إحصاء ---------------- */
+    /**
+     * ترتيب اللاعب بين السيارات الحاضرة فعلاً في السباق.
+     * كان يعتمد على (lap*length + lapDist) فقط؛ أضفنا: المنتهون يتقدمون دائماً،
+     * والسيارات المنتهية تُرتَّب بزمن إنهائها — كي لا يظهر ترتيب خاطئ بعد خط النهاية.
+     */
     int position() {
         if (player == null) return 1;
         float pp = player.lap * track.length + player.lapDist;
         int pos = 1;
+        int active = 0;
         for (Core.Car c : cars) {
+            if (!c.finished) active++;
             if (c == player) continue;
-            float cp = c.lap * track.length + c.lapDist;
-            if (cp > pp) pos++;
+            if (player.finished) {
+                // ترتيب المنتهين: زمن أقل = مركز أفضل
+                if (c.finished && c.finishTime < player.finishTime) pos++;
+            } else if (c.finished) {
+                pos++;                                  // أي سيارة أنهت تسبق اللاعب غير المنهي
+            } else {
+                float cp = c.lap * track.length + c.lapDist;
+                if (cp > pp) pos++;
+            }
         }
+        activeCount = active;
         return pos;
     }
+
+    /** عدد السيارات التي ما زالت تتسابق (للعرض الصادق بدل عدّاد ثابت). */
+    int activeCount = 0;
 
     float delta() {
         if (bestSplits == null || splitIdx < 0 || splitIdx >= bestSplits.length) return Float.NaN;

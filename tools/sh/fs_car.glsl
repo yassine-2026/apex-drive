@@ -78,7 +78,9 @@ void main() {
     float d = uDirt * smoothstep(0.15, 0.85, N.y) * (0.55 + 0.45 * fbm5(vW.xz * 2.4 + vW.y));
     col = mix(col, srgb(vec3(0.62, 0.52, 0.38)) * (uSunC * ndl * 0.6 + uSkyC), d * 0.75);
   }
-  col += alb * 2.4 * uEmisK + uEmis * 6.0 * uEmisK;
+  // (3) المصابيح: كان المعامل 2.4/6.0 يجعل ضوء الفرامل قيمة HDR عالية جداً
+  // فتمرّ عبر البلوم وتنزف حمراء على الأسفلت تحت السيارة. الآن ذروة ~3 فقط.
+  col += alb * 1.10 * uEmisK + uEmis * 2.20 * uEmisK;
   float rim = pow(1.0 - ndv, 3.2);
   col += uSunC * rim * 0.30 * (0.35 + 0.65 * max(dot(N, normalize(vec3(uSun.x, 0.0, uSun.z))), 0.0)) * mix(0.25, 1.0, sh);
   col = applyHaze(col, vW);

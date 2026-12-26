@@ -13,11 +13,12 @@ void main() {
     }
   }
   float avgL = exp(sum / 64.0);
+  // مفتاح ACE: الهدف رمادي متوسط ≈ 0.18 في الفضاء الخطي.
+  // قبل الإصلاح كان uKey=1.05 و avgL≈0.2 ⇒ target≈5.2 ⇒ الصورة مضروبة 5× (بياض كامل).
   float target = uKey / max(avgL, 0.0008);
   float prev = texture(uPrev, vec2(0.5)).r;
   if (prev < 0.0001) prev = target;
-  // تكيّف بطيء (عين بشرية) — أسرع عند الظلام
   float k = 1.0 - exp(-uDt * (target < prev ? 2.2 : 1.1));
   float e = mix(prev, target, k);
-  oc = vec4(clamp(e, 0.22, 6.0));
+  oc = vec4(clamp(e, 0.35, 3.0));   // نطاق مغلق: لا أبيض محروق ولا ظلام دامس
 }

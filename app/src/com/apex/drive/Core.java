@@ -277,9 +277,12 @@ final class Core {
 
         static {
             // مواضع عيون السائقين الحقيقية (مشتقة من موضع عجلة القيادة في كل مجسم glTF)
-            CARS[0].eye = new float[]{0.36f, 1.20f, -0.34f};   // هاتش
-            CARS[1].eye = new float[]{0.34f, 1.12f, -0.44f};   // كوبيه
-            CARS[2].eye = new float[]{0.35f, 1.02f, -0.20f};   // سوبركار (منخفضة)
+            // (5) العيون مقيسة على مجسمات glTF نفسها بـ tools/camera_check.py:
+            // نقطة العين في الكابينة تبعد ≥ 0.13 م عن أقرب سطح أمام/تحت العين،
+            // أي أكبر من قرب مستوى الرسم في وضع الكابينة (0.12 م) ⇒ لا قصّ داخل الشبكة.
+            CARS[0].eye = new float[]{0.36f, 1.20f, -0.34f};   // هاتش: خلوص 0.191 م
+            CARS[1].eye = new float[]{0.34f, 1.11f, -0.33f};   // كوبيه: خلوص 0.142 م
+            CARS[2].eye = new float[]{0.34f, 0.94f, -0.23f};   // سوبركار (منخفضة): خلوص ~0.18 م
         }
     }
 
@@ -708,7 +711,9 @@ final class Core {
                     landImpact = clamp(impactV / 9f, 0f, 1f);
                     for (int wi = 0; wi < 4; wi++)
                         wheelComp[wi] = Math.min(0.10f, 0.015f + landImpact * 0.085f);
-                    if (landImpact > 0.30f) applyImpact(landImpact * 5f, 0f, 0f, false);
+                    // لا ضرر إلا لهبوط حقيقي عنيف: سرعة رأسية > 6 م/ث (سقوط > 1.8 م)
+                    // قبل ذلك كان كل تعرّض بسيط فوق تلال الطريق يُنتج 3% ضرر بلا أي تصادم.
+                    if (impactV > 6.0f && airTime > 0.35f) applyLandingDamage(impactV);
                 }
                 y = surfY;
                 vy = Math.max(0f, slopeV);
@@ -739,7 +744,7 @@ final class Core {
                         y = surfY;
                         vy = 0f;
                         airTime = 0f;
-                        if (landImpact > 0.30f) applyImpact(landImpact * 5f, 0f, 0f, false);
+                        if (impactV > 6.0f) applyLandingDamage(impactV);
                     }
                 }
             }
@@ -793,7 +798,7 @@ final class Core {
          */
         void applyImpact(float vn, float nx, float nz, boolean wall) {
             float energy = vn * vn * 0.5f;                      // ~J/kg
-            if (vn < 1.2f) return;
+            if (vn < 2.6f) return;      // أقل من 9.4 كم/س: احتكاك لا ضرر (كان 1.2 م/ث ⇒ ضرر وهمي)
             maxImpactVn = Math.max(maxImpactVn, vn);
             // نقطة الاصطدام بالنسبة للسيارة (أمام/خلف حسب إشارة السرعة الطولية)
             float sh = (float) Math.sin(h), ch = (float) Math.cos(h);
@@ -820,6 +825,17 @@ final class Core {
             wheelHealth[wi] = Math.max(0.25f, wheelHealth[wi] - depth * 1.6f);
             // ميل توجيه تدريجي عند الضربات الأمامية
             if (lx > 0.5f) steerPull = clamp(steerPull + depth * (lz > 0 ? 0.05f : -0.05f), -0.12f, 0.12f);
+        }
+
+        /** ضرر الهبوط العنيف فقط (سقوط/قفزة حقيقية)، مستقل عن انبعاجات الجسم. */
+        void applyLandingDamage(float impactV) {
+            float k = clamp((impactV - 6.0f) / 10f, 0f, 1f);
+            if (k <= 0f) return;
+            bodyHealth = Math.max(0f, bodyHealth - k * 0.10f);
+            engineHealth = Math.max(0.35f, engineHealth - k * 0.05f);
+            damageTotal = clamp(1f - bodyHealth, 0f, 1f);
+            for (int wi = 0; wi < 4; wi++) wheelHealth[wi] = Math.max(0.3f, wheelHealth[wi] - k * 0.12f);
+            addDent(x, y + 0.12f, z, 0.9f, 0.02f + k * 0.05f);
         }
 
         void addDent(float px, float py, float pz, float rad, float depth) {

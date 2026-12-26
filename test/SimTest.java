@@ -10,6 +10,15 @@ package com.apex.drive;
 public class SimTest {
     static int pass = 0, fail = 0, blocked = 0;
 
+    /** توجيه بسيط يحافظ على المسار: تتبّع نقطة أمامية على خط المركز (لاختبارات القيادة). */
+    static void laneSteer(Game g, float look) {
+        Core.Car c = g.player;
+        int i = g.track.idx(c.s + look);
+        float dx = g.track.PX[i] - c.x, dz = g.track.PZ[i] - c.z;
+        float psi = Core.normAngle((float) Math.atan2(dx, dz) - c.h);
+        g.ctl.steer = Core.clamp(2.2f * psi - 0.10f * c.r, -1f, 1f);
+    }
+
     static void check(boolean ok, String what, String detail) {
         if (ok) { pass++; System.out.println("  PASS  " + what + (detail.isEmpty() ? "" : "  [" + detail + "]")); }
         else { fail++; System.out.println("  FAIL  " + what + (detail.isEmpty() ? "" : "  [" + detail + "]")); }
@@ -439,6 +448,156 @@ public class SimTest {
                 String.format("طيران %.2f ث · صدمة الهبوط %.2f · y=%.3f", airFrames, landV, cc.y));
         boolean finite = !Float.isNaN(cc.x) && !Float.isNaN(cc.y) && !Float.isNaN(cc.u);
         check(finite, "لا قيم غير منتهية بعد الهبوط", "u=" + String.format("%.1f", cc.u));
+
+        System.out.println("=========== 15) الزمن الحقيقي (Rule: slow-motion) ===========");
+        {
+            // جهاز بطيء: إطار كل 0.333 ث (3 FPS). 1 ثانية لعبة == 1 ثانية حقيقية.
+            Renderer.HEADLESS = true;
+            Game gt = new Game();
+            gt.renderer = new Renderer(gt, gt.track);
+            gt.mode = Game.MODE_RACE; gt.laps = 3; gt.carIdx = 0;
+            gt.requestStart();
+            for (int i = 0; i < 400 && gt.phase != Game.PH_RACE; i++) gt.update(0.016f);
+            float t0 = gt.raceTime;
+            int frames = 30;
+            for (int i = 0; i < frames; i++) gt.update(0.3333f);
+            float elapsed = gt.raceTime - t0;
+            float wall = frames * 0.3333f;
+            float ratio = elapsed / wall;
+            check(ratio > 0.99f && ratio < 1.01f, "زمن اللعبة = الزمن الحقيقي عند 3 إطارات/ثانية",
+                    String.format("%.2f ث لعبة / %.2f ث حقيقية = %.0f%%", elapsed, wall, ratio * 100));
+
+            // والتسارع لا يتباطأ: 8 ث حقيقية عند 3 FPS تعطي أكثر من 100 كم/س
+            Game ga = new Game();
+            ga.renderer = new Renderer(ga, ga.track);
+            ga.mode = Game.MODE_RACE; ga.laps = 3; ga.carIdx = 0;
+            ga.requestStart();
+            for (int i = 0; i < 400 && ga.phase != Game.PH_RACE; i++) ga.update(0.016f);
+            ga.ctl.throttle = 1f;
+            Core.Car pc = ga.player;
+            float s0 = pc.travelled;
+            for (int i = 0; i < 24; i++) { laneSteer(ga, 25); ga.update(0.3333f); }   // 8 ث حقيقية
+            float dist8 = pc.travelled - s0;
+            check(pc.kmh() > 100f, "التسارع لا يتباطأ مع بطء الإطارات",
+                    String.format("بعد 8 ث حقيقية: %.0f كم/س · %.0f م", pc.kmh(), dist8));
+        }
+
+        System.out.println("=========== 16) لا ضرر وهمي على الطريق (Rule: phantom damage) ===========");
+        {
+            // (أ) عتبات الضرر نفسها: احتكاك بطيء بلا ضرر، ارتطام/هبوط عنيف يضرّ
+            Renderer.HEADLESS = true;
+            Game gu = new Game();
+            gu.renderer = new Renderer(gu, gu.track);
+            gu.forcedDt = 1f / 120f;
+            gu.mode = Game.MODE_RACE; gu.laps = 3; gu.carIdx = 0;
+            gu.requestStart();
+            for (int i = 0; i < 120 * 10 && gu.phase != Game.PH_RACE; i++) gu.update();
+            Core.Car cu = gu.player;
+            float d0 = cu.damageTotal;
+            cu.applyImpact(2.0f, 0f, 1f, true);      // ~7 كم/س احتكاك بالحاجز
+            cu.applyLandingDamage(4.5f);             // هبوط خفيف
+            check(cu.damageTotal <= d0 + 0.0001f, "احتكاك 7 كم/س وهبوط 4.5 م/ث لا يضرّان",
+                    String.format("ضرر %.2f%% ← %.2f%%", d0 * 100, cu.damageTotal * 100));
+            float d1 = cu.damageTotal;
+            cu.applyImpact(11.0f, 0f, 1f, true);     // 40 كم/س ارتطام حقيقي
+            cu.applyLandingDamage(9.0f);
+            check(cu.damageTotal > d1 + 0.01f, "ارتطام 40 كم/س وهبوط 9 م/ث يضرّان فعلاً",
+                    String.format("ضرر %.2f%% ← %.2f%%", d1 * 100, cu.damageTotal * 100));
+
+            // (ب) دقيقة كاملة قيادة في المسار بلا أي تصادم ⇒ صفر ضرر
+            Game gn = new Game();
+            gn.renderer = new Renderer(gn, gn.track);
+            gn.forcedDt = 1f / 120f;
+            gn.mode = Game.MODE_RACE; gn.laps = 3; gn.carIdx = 0;
+            gn.requestStart();
+            for (int i = 0; i < 120 * 10 && gn.phase != Game.PH_RACE; i++) gn.update();
+            Core.Car pn = gn.player;
+            float maxOff = 0;
+            for (int i = 0; i < 120 * 60; i++) {         // 60 ث قيادة محافظة داخل المسار
+                laneSteer(gn, 25);
+                gn.ctl.throttle = pn.u > 20f ? 0f : 0.7f;
+                gn.ctl.brake = pn.u > 24f ? 0.12f : 0f;
+                gn.update();
+                maxOff = Math.max(maxOff, Math.abs(pn.off));
+            }
+            check(maxOff < 7.0f, "القيادة بقيت داخل المسار (اختبار صالح)",
+                    String.format("أقصى انحراف %.2f م من المركز", maxOff));
+            check(pn.damageTotal < 0.001f, "صفر ضرر خلال 60 ث قيادة نظيفة",
+                    String.format("ضرر %.2f%% · انبعاجات %d", pn.damageTotal * 100, pn.dentN));
+            check(pn.dentN == 0, "لا انبعاجات من القيادة العادية", "عدد=" + pn.dentN);
+        }
+
+        System.out.println("=========== 17) الخصوم موجودون ويظهرون في الترتيب ===========");
+        {
+            Renderer.HEADLESS = true;
+            Game go = new Game();
+            go.renderer = new Renderer(go, go.track);
+            go.forcedDt = 1f / 120f;
+            go.mode = Game.MODE_RACE; go.laps = 3; go.carIdx = 0;
+            go.requestStart();
+            for (int i = 0; i < 120 * 10 && go.phase != Game.PH_RACE; i++) go.update();
+            int n = go.cars.size();
+            for (int i = 0; i < 120 * 20; i++) go.update();
+            int move = 0;
+            for (Core.Car c : go.cars) if (!c.isPlayer && c.travelled > 100f) move++;
+            check(n == 6 && move >= 5, "6 سيارات و5 خصوم يتحركون فعلاً",
+                    n + " سيارات · " + move + " خصوم قطعوا >100 م");
+            int pos = go.position();
+            check(pos >= 1 && pos <= n, "الترتيب ضمن عدد السيارات", pos + "/" + n);
+            check(go.activeCount >= 1, "عدّاد السيارات النشطة يعمل", "نشطة=" + go.activeCount);
+            int before = go.position();
+            go.player.lap = 2; go.player.lapDist = 0f;
+            int after = go.position();
+            check(after <= before, "الترتيب يتحسّن بالتقدّم في السباق",
+                    "قبل=" + before + " بعد=" + after);
+        }
+
+        System.out.println("=========== 18) حلقة الجبال ناعمة بلا سلالم (Rule 6) ===========");
+        {
+            Renderer.HEADLESS = true;
+            Game gm = new Game();
+            Renderer rm = new Renderer(gm, gm.track);
+            gm.renderer = rm;
+            rm.buildFarRing();
+            float[] d = rm.farMesh.data;
+            int nv = rm.farMesh.n / 9;
+            int nan = 0;
+            // رؤوس حرف الجبال: على أبعد حلقة (نصف قطر > 3150 م)
+            float[] ang = new float[nv], hy = new float[nv];
+            int m = 0;
+            for (int i = 0; i < nv; i++) {
+                float x = d[i * 9], y = d[i * 9 + 1], z = d[i * 9 + 2];
+                if (Float.isNaN(x) || Float.isNaN(y) || Float.isNaN(z)) { nan++; continue; }
+                if (Math.abs(x) + Math.abs(z) < 0) continue;
+                float r = (float) Math.hypot(x, z);
+                if (r > 3150f) { ang[m] = (float) Math.atan2(z, x); hy[m] = y; m++; }
+            }
+            Integer[] ord = new Integer[m];
+            for (int i = 0; i < m; i++) ord[i] = i;
+            final float[] A = ang; final float[] H2 = hy;
+            java.util.Arrays.sort(ord, new java.util.Comparator<Integer>() {
+                public int compare(Integer a, Integer b) { return Float.compare(A[a], A[b]); }
+            });
+            float maxJump = 0, ylo = 1e9f, yhi = -1e9f;
+            int ridgeSteps = 0;
+            float prevY = Float.NaN, prevA = Float.NaN;
+            for (int i = 0; i < m; i++) {
+                float y = H2[ord[i]], a2 = A[ord[i]];
+                ylo = Math.min(ylo, y); yhi = Math.max(yhi, y);
+                if (!Float.isNaN(prevY) && Math.abs(a2 - prevA) > 1e-4f) {
+                    maxJump = Math.max(maxJump, Math.abs(y - prevY));
+                    ridgeSteps++;
+                }
+                prevY = y; prevA = a2;
+            }
+            float arc = (float) (2 * Math.PI * 3300.0 / 384);
+            check(nan == 0, "لا قيم غير منتهية في حلقة الجبال", "NaN=" + nan + " رأس=" + nv);
+            check(m >= 700, "حرف الجبال مبنيّ برؤوس كافية", "رؤوس الحرف=" + m + " خطوات=" + ridgeSteps);
+            check(maxJump / arc < 0.75f, "حرف الجبال مستمر بلا سلالم",
+                    String.format("أقصى فرق %.1f م على %.0f م = ميل %.2f · ارتفاع %.0f..%.0f م",
+                            maxJump, arc, maxJump / arc, ylo, yhi));
+            check(yhi > 380f, "قمم الجبال مرتفعة كفاية لتكوّن أفقاً", String.format("أعلى قمّة %.0f م", yhi));
+        }
 
         System.out.println("=========== 11) الكاميرات ===========");
         boolean camOk = true;

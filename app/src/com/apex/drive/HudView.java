@@ -359,9 +359,14 @@ public class HudView extends View {
         float numSize = Math.min(H * 0.115f, 88 * dp);
         float R0 = Math.min(H * 0.105f, 84 * dp);           // نصف قطر قوس الدورات
         float cx = W - Math.min(W * 0.20f, 92 * dp);
+        // خلفية دائرية داكنة خفيفة تحت مجموعة السرعة/الترس/الدورات
+        float speedPanelL = cx - R0 - 10 * dp;
+        // (8) 0xA8 = 66% عتامة: التباين مع نص أبيض يبقى ≥ 6.8:1 حتى لو كان خلفها سماء بيضاء
+        pill(c, speedPanelL, baseY - numSize * 1.02f - 26 * dp, W - 4 * dp, rGas.top - 3 * dp,
+                0xA8060A10, 10 * dp);
         pt.setTextSize(numSize); pt.setTypeface(tfBlack); pt.setTextAlign(Paint.Align.RIGHT);
         pt.setColor(0xFFFFFFFF);
-        pt.setShadowLayer(6 * dp, 0, 2 * dp, 0xAA000000);
+        pt.setShadowLayer(8 * dp, 0, 2 * dp, 0xE6000000);
         c.drawText("" + (int) pl.kmh(), W - Math.min(W * 0.055f, 26 * dp), baseY, pt);
         pt.clearShadowLayer();
         float numTop = baseY - numSize * 0.74f;
@@ -403,12 +408,14 @@ public class HudView extends View {
                 gby + gbH * 0.72f, 17 * dp, gcol, tfBlack, Paint.Align.CENTER);
         text(c, "GEAR", gbx + gbW / 2, gby - 5 * dp, 8.5f * dp, 0x99FFFFFF, tfMed, Paint.Align.CENTER);
 
-        // ================= أعلى اليمين: الموضع واللفة =================
+        // ================= أعلى اليمين: الموضع واللفة (بخلفية داكنة للتباين) =================
         float rx = W - Math.min(W * 0.045f, 22 * dp);
         float ry = Math.max(18 * dp, H * 0.028f) + 14 * dp;
-        text(c, "POSITION", rx, ry, 10 * dp, 0xCCFFFFFF, tfMed, Paint.Align.RIGHT);
+        // لوحة داكنة واحدة خلف كتلة الموضع/اللفة: النص الأبيض كان يذوب في السماء الفاتحة
+        pill(c, rx - 96 * dp, ry - 15 * dp, rx + 2 * dp, ry + 86 * dp, 0xB3060A10, 7 * dp);
+        text(c, "الموضع", rx, ry, 10 * dp, 0xE6FFFFFF, tfBlack, Paint.Align.RIGHT);
         text(c, g.position() + " / " + g.cars.size(), rx, ry + 24 * dp, 22 * dp, 0xFFFFFFFF, tfBlack, Paint.Align.RIGHT);
-        text(c, "LAP", rx, ry + 54 * dp, 10 * dp, 0xCCFFFFFF, tfMed, Paint.Align.RIGHT);
+        text(c, "اللفة", rx, ry + 54 * dp, 10 * dp, 0xE6FFFFFF, tfBlack, Paint.Align.RIGHT);
         text(c, Math.min(g.laps, Math.max(1, pl.lap + 1)) + " / " + g.laps, rx, ry + 78 * dp,
                 22 * dp, 0xFFFFFFFF, tfBlack, Paint.Align.RIGHT);
 
@@ -420,6 +427,7 @@ public class HudView extends View {
         // ================= أعلى اليسار: الزمن (شريط رقيق فقط) =================
         float tX = Math.min(W * 0.045f, 22 * dp) + 2 * dp;
         float tY = btnSound.bottom + 18 * dp;
+        pill(c, tX - 6 * dp, tY - 15 * dp, tX + 118 * dp, tY + 36 * dp, 0xA8060A10, 6 * dp);
         text(c, fmt(g.raceTime - g.lapStart), tX, tY + 14 * dp, 17 * dp, 0xFFFFFFFF, tfNum, Paint.Align.LEFT);
         float d = g.delta();
         String sub = (g.bestLap > 0 ? fmt(g.bestLap) : "--:--.---");
@@ -508,15 +516,45 @@ public class HudView extends View {
         p.setColor(0xEEFFFFFF); p.setStrokeWidth(1.25f * dp / size);
         c.drawPath(mapPath, p);
         p.setStyle(Paint.Style.FILL);
-        // أيقونات السيارات ملوّنة
+        // أيقونات السيارات: اللاعب برتقالي والأعداء بألوان فرقهم + حدّ أسود يبرزها
         for (Core.Car cc : g.cars) {
             float mx = (cc.x - mapMinX) * mapScale, mz = (cc.z - mapMinZ) * mapScale;
-            int col = cc.isPlayer ? 0xFFFFB238 : 0xFFFFFFFF;
-            float rr = (cc.isPlayer ? 3.6f : 2.4f) * dp / size;
+            float dxm = mx - 0.5f, dzm = mz - 0.5f;
+            float dist = (float) Math.hypot(dxm, dzm);
+            float lim = 0.42f;                       // نصف قطر الخريطة النسبي
+            boolean outside = dist > lim;
+            if (outside && !cc.isPlayer) {           // البعيد: مؤشر على الحافة باتجاهه
+                float k = lim / Math.max(dist, 0.0001f);
+                mx = 0.5f + dxm * k;
+                mz = 0.5f + dzm * k;
+            }
+            int col;
+            if (cc.isPlayer) col = 0xFFFFB238;
+            else {
+                float[] a = cc.spec.accent;
+                col = 0xFF000000 | ((int) (a[0] * 255) << 16) | ((int) (a[1] * 255) << 8) | (int) (a[2] * 255);
+                if ((col & 0x00FFFFFF) == 0) col = 0xFF6BE8A5;    // احتياط إذا كان اللون داكناً
+            }
+            float rr = (cc.isPlayer ? 4.2f : 3.0f) * dp / size;
+            ps.setStyle(Paint.Style.FILL);
+            if (outside && !cc.isPlayer) {           // مثلث صغير على الحافة
+                Path tri = new Path();
+                double ang = Math.atan2(dzm, dxm);
+                float tx = 0.5f + (float) Math.cos(ang) * lim, tz = 0.5f + (float) Math.sin(ang) * lim;
+                tri.moveTo(tx + (float) Math.cos(ang) * rr * 2.4f, tz + (float) Math.sin(ang) * rr * 2.4f);
+                tri.lineTo(tx + (float) Math.cos(ang + 2.4) * rr * 1.6f, tz + (float) Math.sin(ang + 2.4) * rr * 1.6f);
+                tri.lineTo(tx + (float) Math.cos(ang - 2.4) * rr * 1.6f, tz + (float) Math.sin(ang - 2.4) * rr * 1.6f);
+                tri.close();
+                ps.setColor(col);
+                c.drawPath(tri, ps);
+                continue;
+            }
             if (cc.isPlayer) {
                 ps.setColor(0x55FFB238);
                 c.drawCircle(mx, mz, rr * 2.6f, ps);
             }
+            ps.setColor(0xCC000000);                 // حدّ داكن
+            c.drawCircle(mx, mz, rr * 1.55f, ps);
             ps.setColor(col);
             c.drawCircle(mx, mz, rr, ps);
         }
@@ -570,8 +608,12 @@ public class HudView extends View {
         text(c, "يد", rHand.centerX(), rHand.centerY() + rHand.height() * 0.18f, rHand.height() * 0.44f,
                 hb ? C_DARK : C_TXT, tfBlack, Paint.Align.CENTER);
 
-        /* ===== شارات المساعدات */
-        float bx = 20 * dp, by = H - 20 * dp - 16 * dp;
+        /* ===== شارات المساعدات
+           كانت في (20, H-36) أي داخل دائرة عجلة القيادة (مركزها padX,padY ونصف قطرها padR)
+           وشارة الضرر فوقها مباشرة ⇒ تراكب مؤكَّد مع حدّ المقود. نُقلت أسفل لوحة الزمن. */
+        float rx3 = W - Math.min(W * 0.045f, 22 * dp);
+        float by = Math.max(18 * dp, H * 0.028f) + 14 * dp + 92 * dp;   // أسفل لوحة الموضع/اللفة
+        float bx = rx3 - 334 * dp;                                      // صفّ واحد: مساعدات+ضرر+تحذير
         String[] n = {"ABS", "TCS", "ESP"};
         boolean[] on = {pl.absOn, pl.tcsOn, pl.espOn};
         for (int i = 0; i < 3; i++) {
@@ -583,7 +625,7 @@ public class HudView extends View {
 
         /* ===== ضرر المركبة الحقيقي (من التصادم) ===== */
         float dmg = Core.clamp(pl.damageTotal, 0f, 1f);
-        RectF rD = new RectF(bx, by - 22 * dp, bx + 116 * dp, by - 6 * dp);
+        RectF rD = new RectF(bx + 126 * dp, by, bx + 242 * dp, by + 16 * dp);
         roundRect(c, rD, 4 * dp, 0x99101824, 0, 0);
         ps.setColor(dmg < 0.33f ? 0xFF4CD07A : (dmg < 0.66f ? 0xFFF2C33D : 0xFFE05A4E));
         c.drawRect(rD.left + 2 * dp, rD.top + 2 * dp, rD.left + 2 * dp + (rD.width() - 4 * dp) * dmg,
@@ -593,10 +635,19 @@ public class HudView extends View {
         boolean anyLight = pl.lightBroken[0] || pl.lightBroken[1] || pl.lightBroken[2] || pl.lightBroken[3];
         if (anyLight || pl.engineHealth < 0.95f) {
             RectF rW = new RectF(rD.right + 6 * dp, rD.top, rD.right + 6 * dp + 84 * dp, rD.bottom);
+            if (rW.right > W - 2 * dp) rW.offset(W - 2 * dp - rW.right, 0);
             roundRect(c, rW, 4 * dp, 0xAA4A1410, 0, 0);
             String wtxt = anyLight ? "مصباح مكسور" : "محرك متضرر";
             text(c, wtxt, rW.centerX(), rW.centerY() + 4 * dp, 9 * dp, 0xFFFFD7D0, tfBlack, Paint.Align.CENTER);
         }
+    }
+
+    /** خلفية داكنة شبه شفافة بحواف مستديرة — تضمن قراءة أي نص فوق أي مشهد. */
+    void pill(Canvas c, float l, float t, float rr, float bb, int col, float rad) {
+        r.set(l, t, rr, bb);
+        ps.setStyle(Paint.Style.FILL);
+        ps.setColor(col);
+        c.drawRoundRect(r, rad, rad, ps);
     }
 
     void pedal(Canvas c, RectF b, String label, boolean pressed, int col, float tk) {

@@ -145,7 +145,7 @@ public class Renderer implements GLSurfaceView.Renderer {
     private int curProg = 0;
     private final java.util.HashMap<String, Integer> uniCache = new java.util.HashMap<>();
     private final float[] sunScreen = new float[3];
-    float bloomThresh = 0.85f;
+    float bloomThresh = 1.65f;              // عتبة HDR أعلى من الأبيض (كان 0.85 ⇒ كل سطح مضيء يتوهج)
     float speedBlur = 0f;
     // ===== 3.0: ظلال متعددة الطبقات + SSAO/SSR/TAA/DOF/تكيّف تعريض/LUT =====
     private int progShadow, progCube, progLum, progAdapt, progSsaoObj, progSsr, progCombine,
@@ -159,6 +159,9 @@ public class Renderer implements GLSurfaceView.Renderer {
             godFbo, godTex, lumFbo, lumTex, expFbo, expTexA, expTexB,
             finalFbo, finalTex, shadowFbo, shadowTex, cubeTex, lutTex;
     boolean taaReset = true;
+    boolean camModeChangedFlag = false;
+    int lastCamMode = -1;
+    boolean camModeChanged = false;
     int expPing = 0, frameNo = 0;
     static final int SHADOW_SIZE = 1024, CASCADES = 3;
     static final int UNIT_SHADOW = 8, UNIT_IBL = 9, UNIT_SKY = 10, UNIT_DEPTH = 11, UNIT_GBUF = 12,
@@ -224,8 +227,8 @@ public class Renderer implements GLSurfaceView.Renderer {
     static final float[] HAZE = {0.880f, 0.615f, 0.400f};        // ضباب الأفق الدافئ
     static final float[] FOG = {0.88f, 0.62f, 0.40f};
     static final float FOGDENS = 0.00042f;
-    static final float EXPOSURE = 1.05f;
-    static final float BLOOM_AMT = 0.62f;
+    static final float EXPOSURE = 0.18f;   // مفتاح ACE (رمادي متوسط 0.18) — كان 1.05 ⇒ تعريض 5×
+    static final float BLOOM_AMT = 0.22f;   // كان 0.62 ⇒ توهّج أبيض يغمر الطريق
     static final float[] PAINT = {0.86f, 0.235f, 0.045f, 0.72f};  // برتقالي معدني (linear, alpha=metal)
     float timeSec = 0f;
 
@@ -609,7 +612,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             "void main() {\n" +
             "  vec3 d = normalize(vDir);\n" +
             "  vec3 L = normalize(uSun);\n" +
-            "  vec3 c = srgb(texture(uSky, skyUV(d)).rgb) * mix(1.55, 0.30, uNight);\n" +
+            "  vec3 c = srgb(texture(uSky, skyUV(d)).rgb) * mix(1.12, 0.28, uNight);\n" +
             "  // ليل: تحويل تدريجي إلى سماء داكنة + نجوم\n" +
             "  vec3 nightSky = vec3(0.010, 0.016, 0.040) * (0.6 + 0.8 * clamp(d.y, 0.0, 1.0));\n" +
             "  float starMask = smoothstep(0.9955, 1.0, vn(d.xz * 420.0 + d.y * 90.0)) * smoothstep(0.0, 0.25, d.y);\n" +
@@ -617,19 +620,19 @@ public class Renderer implements GLSurfaceView.Renderer {
             "  c = mix(c, nightSky, uNight * 0.92);\n" +
             "\n" +
             "  float s = max(dot(d, L), 0.0);\n" +
-            "  c += uSunC * pow(s, 2200.0) * 26.0;\n" +
-            "  c += uSunC * pow(s, 42.0) * 0.62;\n" +
-            "  c += uSunC * pow(s, 6.0) * 0.10;\n" +
+            "  c += uSunC * pow(s, 2200.0) * 6.0;\n" +
+            "  c += uSunC * pow(s, 42.0) * 0.40;\n" +
+            "  c += uSunC * pow(s, 6.0) * 0.07;\n" +
             "  // القمر مقابل الشمس ليلاً\n" +
             "  vec3 moonDir = normalize(vec3(-uSun.x, max(uSun.y, 0.22), -uSun.z));\n" +
             "  float ms = max(dot(d, moonDir), 0.0);\n" +
             "  c += vec3(0.55, 0.65, 0.95) * (pow(ms, 3000.0) * 3.2 + pow(ms, 60.0) * 0.10) * uNight;\n" +
             "  // ضباب الأفق + عاصفة رملية\n" +
             "  vec3 hazeSky = uHazeC * mix(0.32, 1.0, 1.0 - uNight) * (1.0 + 1.6 * uSand);\n" +
-            "  c += hazeSky * exp(-max(d.y, 0.0) * 7.0) * 0.55;\n" +
+            "  c += hazeSky * exp(-max(d.y, 0.0) * 9.0) * 0.30;\n" +
             "  c = mix(c, srgb(texture(uSky, skyUV(vec3(d.x, 0.02, d.z))).rgb) * mix(0.55, 0.20, uNight),\n" +
             "          clamp(-d.y * 3.0, 0.0, 0.85));\n" +
-            "  c = mix(c, hazeSky * 1.25, uSand * 0.55 * smoothstep(0.35, 0.0, d.y));\n" +
+            "  c = mix(c, hazeSky * 0.95, uSand * 0.55 * smoothstep(0.35, 0.0, d.y));\n" +
             "  oc = vec4(c, 1.0);\n" +
             "}\n";
 
@@ -1035,7 +1038,9 @@ public class Renderer implements GLSurfaceView.Renderer {
             "    float d = uDirt * smoothstep(0.15, 0.85, N.y) * (0.55 + 0.45 * fbm5(vW.xz * 2.4 + vW.y));\n" +
             "    col = mix(col, srgb(vec3(0.62, 0.52, 0.38)) * (uSunC * ndl * 0.6 + uSkyC), d * 0.75);\n" +
             "  }\n" +
-            "  col += alb * 2.4 * uEmisK + uEmis * 6.0 * uEmisK;\n" +
+            "  // (3) المصابيح: كان المعامل 2.4/6.0 يجعل ضوء الفرامل قيمة HDR عالية جداً\n" +
+            "  // فتمرّ عبر البلوم وتنزف حمراء على الأسفلت تحت السيارة. الآن ذروة ~3 فقط.\n" +
+            "  col += alb * 1.10 * uEmisK + uEmis * 2.20 * uEmisK;\n" +
             "  float rim = pow(1.0 - ndv, 3.2);\n" +
             "  col += uSunC * rim * 0.30 * (0.35 + 0.65 * max(dot(N, normalize(vec3(uSun.x, 0.0, uSun.z))), 0.0)) * mix(0.25, 1.0, sh);\n" +
             "  col = applyHaze(col, vW);\n" +
@@ -2108,13 +2113,14 @@ public class Renderer implements GLSurfaceView.Renderer {
             "    }\n" +
             "  }\n" +
             "  float avgL = exp(sum / 64.0);\n" +
+            "  // مفتاح ACE: الهدف رمادي متوسط ≈ 0.18 في الفضاء الخطي.\n" +
+            "  // قبل الإصلاح كان uKey=1.05 و avgL≈0.2 ⇒ target≈5.2 ⇒ الصورة مضروبة 5× (بياض كامل).\n" +
             "  float target = uKey / max(avgL, 0.0008);\n" +
             "  float prev = texture(uPrev, vec2(0.5)).r;\n" +
             "  if (prev < 0.0001) prev = target;\n" +
-            "  // تكيّف بطيء (عين بشرية) — أسرع عند الظلام\n" +
             "  float k = 1.0 - exp(-uDt * (target < prev ? 2.2 : 1.1));\n" +
             "  float e = mix(prev, target, k);\n" +
-            "  oc = vec4(clamp(e, 0.22, 6.0));\n" +
+            "  oc = vec4(clamp(e, 0.35, 3.0));   // نطاق مغلق: لا أبيض محروق ولا ظلام دامس\n" +
             "}\n";
 
     static final String FS_SSAO = "#version 300 es\n" +
@@ -2940,6 +2946,8 @@ public class Renderer implements GLSurfaceView.Renderer {
             "  }\n" +
             "\n" +
             "  col *= expo;\n" +
+            "  // سقف HDR قبل ACES: يمنع أي مصدر فائق السطوع من حرق نصف الشاشة\n" +
+            "  col = min(col, vec3(24.0));\n" +
             "\n" +
             "  // ===== تدريج لوني عبر LUT ثلاثي الأبعاد (16³) =====\n" +
             "  vec3 c01 = clamp(aces(col), 0.0, 1.0);\n" +
@@ -3076,7 +3084,12 @@ public class Renderer implements GLSurfaceView.Renderer {
     void initGL() {
         GLES30.glClearColor(FOG[0], FOG[1], FOG[2], 1f);
         GLES30.glEnable(GLES30.GL_DEPTH_TEST);
-        GLES30.glDisable(GLES30.GL_CULL_FACE);
+        // كان مُعطّلاً عالمياً ⇒ تُرسم الأوجه الخلفية لكل المجسمات، فتظهر الأسطح الداخلية
+        // للسيارة (جسم يشبه الزجاج/أشعة إكس) وتتضاعف تكلفة الرسم. الآن مُفعّل،
+        // ويُعطّل لكل مادة doubleSided على حدة.
+        GLES30.glEnable(GLES30.GL_CULL_FACE);
+        GLES30.glCullFace(GLES30.GL_BACK);
+        GLES30.glFrontFace(GLES30.GL_CCW);
         GLES30.glLineWidth(1f);
 
         progMain = compile(VS_MAIN, FS_MAIN);
@@ -3828,7 +3841,7 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glViewport(0, 0, w, h);
         float sc = 1f;
         long px = (long) w * (long) h;
-        if (px > MAX_PIXELS) sc = (float) Math.sqrt((double) MAX_PIXELS / (double) px);
+        if (px > curMaxPixels) sc = (float) Math.sqrt((double) curMaxPixels / (double) px);
         renderScale = Math.max(0.45f, Math.min(1f, sc));
         int rw = (int) (w * renderScale);
         int rh = (int) (h * renderScale);
@@ -3857,7 +3870,50 @@ public class Renderer implements GLSurfaceView.Renderer {
         resize(w, h);
     }
 
+    // ===== حاكم الجودة: يمنع البطء على العتاد المتوسط ويحافظ على الحدّة =====
+    float frameMsAvg = 16.7f;
+    int qualityLevel = 2;                 // 0=منخفض 1=متوسط 2=عالي
+    long lastFrameNanos = 0;
+    static final long MAX_PIXELS_HI = 2_100_000L, MAX_PIXELS_MID = 1_300_000L, MAX_PIXELS_LO = 850_000L;
+
+    /** يقيس زمن الإطار ويخفّض/يرفع الجودة تدريجياً (بلا تذبذب سريع). */
+    void adaptQuality() {
+        long now = System.nanoTime();
+        if (lastFrameNanos != 0) {
+            float ms = (now - lastFrameNanos) / 1e6f;
+            if (ms > 0.05f && ms < 400f) frameMsAvg = frameMsAvg * 0.92f + ms * 0.08f;
+        }
+        lastFrameNanos = now;
+        int want = qualityLevel;
+        // تباطؤ تدريجي سريع، وترقية بطيئة + فترة تهدئة 2.5 ث لمنع التذبذب
+        // (كل تغيير يعيد إنشاء FBO، فلا يجوز حدوثه كل إطار)
+        if (frameMsAvg > 26f) want = Math.max(0, qualityLevel - 1);
+        else if (frameMsAvg < 15f) want = Math.min(2, qualityLevel + 1);
+        if (want != qualityLevel) {
+            if (lastQualityChange != 0 && (now - lastQualityChange) < 2_500_000_000L) return;
+            lastQualityChange = now;
+            qualityLevel = want;
+            long cap = qualityLevel == 2 ? MAX_PIXELS_HI : (qualityLevel == 1 ? MAX_PIXELS_MID : MAX_PIXELS_LO);
+            curMaxPixels = cap;
+            int rw = (int) Math.min(surfW, Math.sqrt((double) cap * surfW / Math.max(1, surfH)));
+            int rh = (int) ((double) rw * surfH / Math.max(1, surfW));
+            if (rw > 64 && rh > 64) {
+                try { createFBOs(rw, rh); } catch (Throwable t) { note("quality", String.valueOf(t)); }
+            }
+        }
+    }
+
+    long curMaxPixels = MAX_PIXELS_MID;
+    long lastQualityChange = 0;
+    boolean shadowValid = false;      // بُنيت خرائط الظل مرة على الأقل
+
     @Override public void onDrawFrame(GL10 gl) {
+        adaptQuality();
+        // مراقب تغيير نمط الكاميرا (مطلوب لإعادة ضبط TAA ومنع الشبح)
+        if (game != null && game.camMode != lastCamMode) {
+            lastCamMode = game.camMode;
+            camModeChanged = true;
+        }
         // مراقب المقاس: إن اختلف مقاس السطح عن مقاس العرض الحقيقي نعيد البناء فوراً
         int rw0 = requestedW, rh0 = requestedH;
         if (rw0 > 0 && rh0 > 0 && (Math.abs(rw0 - surfW) > 1 || Math.abs(rh0 - surfH) > 1)) {
@@ -4034,22 +4090,67 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glBindVertexArray(0);
     }
 
+    /** مُثلّث بألوان رؤوس مستقلة (للجبال: تدرّج من القاعدة إلى القمّة). */
+    static void tri3(MeshBuilder mb, float[] a, float[] b, float[] c,
+                     float[] ca, float[] cb, float[] cc) {
+        float ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+        float vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+        float nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+        float len = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
+        if (len < 1e-6f) { nx = 0; ny = 1; nz = 0; } else { nx /= len; ny /= len; nz /= len; }
+        mb.v(a[0], a[1], a[2], nx, ny, nz, ca[0], ca[1], ca[2]);
+        mb.v(b[0], b[1], b[2], nx, ny, nz, cb[0], cb[1], cb[2]);
+        mb.v(c[0], c[1], c[2], nx, ny, nz, cc[0], cc[1], cc[2]);
+    }
+
     void buildFarRing() {
-        // حلقة جبال بعيدة (صور ظلية)
+        // حلقة جبال بعيدة.
+        //
+        // العلّة التي أُصلحت (6): كانت 128 قطعة، كل قطعة رباعي مسطّح بقمّته **ثابتة**
+        // بنفس ارتفاع طرفيه، وارتفاعها دالة في رقم القطعة i (Math.sin(i*0.7)...) وليس
+        // في الزاوية ⇒ خط الأفق كان مدرّجاً (سلالم) ومكسوراً قطعاً مستقيمة.
+        // الآن: 320 قطعة + ارتفاع مستمر لكل رأس H[i] (4 أوكتافات في الزاوية) ⇒ حرف
+        // مستمر بلا سلالم، وحزامان (سفح + قمّة) بتدرّج لوني وثلج على القمم العالية.
         MeshBuilder mb = farMesh = new MeshBuilder();
-        int segs = 128;
-        float R0 = 2380f, R1 = 3300f;
-        Random rnd = new Random(7);
+        int segs = 384;
+        float R0 = 2380f, Rm = 2820f, R1 = 3300f;
+        float[] H = new float[segs + 1];
+        float[] J = new float[segs + 1];
+        for (int i = 0; i <= segs; i++) {
+            double a = Math.PI * 2 * i / segs;
+            double sl = 0.60 * Math.sin(a * 3.0 + 1.10) + 0.28 * Math.sin(a * 7.3 + 0.40)
+                    + 0.10 * Math.sin(a * 13.7 + 2.20) + 0.045 * Math.sin(a * 23.1 + 5.00);
+            float hh = (float) (sl * 0.75 + 0.55);            // 0..~1 ناعم
+            if (hh < 0f) hh = 0f;
+            H[i] = 170f + 380f * hh;                          // 170..550 م
+            J[i] = 1f + 0.018f * (float) Math.sin(a * 5.7 + 0.9);   // تفاوت نصف قطر مستمر
+        }
+        float[] rockLo = {0.235f, 0.170f, 0.135f};
+        float[] rockHi = {0.400f, 0.300f, 0.235f};
+        float[] snow = {0.820f, 0.840f, 0.880f};
         for (int i = 0; i < segs; i++) {
             double a0 = Math.PI * 2 * i / segs, a1 = Math.PI * 2 * (i + 1) / segs;
-            float h = 180f + 320f * (float) Math.abs(Math.sin(i * 0.7) * Math.cos(i * 0.31) * Math.sin(i * 0.13 + 1.7));
-            float[] c = {0.360f, 0.245f, 0.180f};
-            float x0 = (float) Math.cos(a0) * R0, z0 = (float) Math.sin(a0) * R0;
-            float x1 = (float) Math.cos(a1) * R0, z1 = (float) Math.sin(a1) * R0;
-            float x0b = (float) Math.cos(a0) * R1, z0b = (float) Math.sin(a0) * R1;
-            float x1b = (float) Math.cos(a1) * R1, z1b = (float) Math.sin(a1) * R1;
-            mb.quad(new float[]{x0, -20, z0}, new float[]{x0b, h, z0b},
-                    new float[]{x1b, h, z1b}, new float[]{x1, -20, z1}, c);
+            float ca0 = (float) Math.cos(a0), sa0 = (float) Math.sin(a0);
+            float ca1 = (float) Math.cos(a1), sa1 = (float) Math.sin(a1);
+            float[] b0 = {ca0 * R0 * J[i], -20f, sa0 * R0 * J[i]};
+            float[] b1 = {ca1 * R0 * J[i + 1], -20f, sa1 * R0 * J[i + 1]};
+            float[] m0 = {ca0 * Rm * J[i], H[i] * 0.56f, sa0 * Rm * J[i]};
+            float[] m1 = {ca1 * Rm * J[i + 1], H[i + 1] * 0.56f, sa1 * Rm * J[i + 1]};
+            float[] t0 = {ca0 * R1 * J[i], H[i], sa0 * R1 * J[i]};
+            float[] t1 = {ca1 * R1 * J[i + 1], H[i + 1], sa1 * R1 * J[i + 1]};
+            // ثلج أعلى من 420 م (تدريجي)
+            float k0 = Core.clamp((H[i] - 420f) / 130f, 0f, 1f);
+            float k1 = Core.clamp((H[i + 1] - 420f) / 130f, 0f, 1f);
+            float[] t0c = {lerp(rockHi[0], snow[0], k0), lerp(rockHi[1], snow[1], k0), lerp(rockHi[2], snow[2], k0)};
+            float[] t1c = {lerp(rockHi[0], snow[0], k1), lerp(rockHi[1], snow[1], k1), lerp(rockHi[2], snow[2], k1)};
+            float[] m0c = {lerp(rockLo[0], rockHi[0], 0.55f), lerp(rockLo[1], rockHi[1], 0.55f), lerp(rockLo[2], rockHi[2], 0.55f)};
+            float[] m1c = m0c;
+            // السفح
+            tri3(mb, b0, m0, m1, rockLo, m0c, m1c);
+            tri3(mb, b0, m1, b1, rockLo, m1c, rockLo);
+            // القمّة
+            tri3(mb, m0, t0, t1, m0c, t0c, t1c);
+            tri3(mb, m0, t1, m1, m0c, t1c, m1c);
         }
         farCount = mb.n / 9;
         if (!HEADLESS) farVbo = upload(mb.data, mb.n);
@@ -4250,6 +4351,7 @@ public class Renderer implements GLSurfaceView.Renderer {
         // السماء (HDRI حقيقية من جبال الألب)
         GLES30.glDisable(GLES30.GL_DEPTH_TEST);
         GLES30.glDepthMask(false);
+        GLES30.glDisable(GLES30.GL_CULL_FACE);        // مثلث ملء الشاشة: لا إقصاء
         use(progSky); setCommon();
         Matrix.multiplyMM(tmp, 0, proj, 0, view, 0);
         invertM(tmp, invVP);
@@ -4265,6 +4367,7 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glBindVertexArray(0);
         GLES30.glEnable(GLES30.GL_DEPTH_TEST);
         GLES30.glDepthMask(true);
+        GLES30.glEnable(GLES30.GL_CULL_FACE);
 
         // ---- التضاريس الحقيقية + الأسفلت الحقيقي
         drawTerrain(cam, frustum);
@@ -4295,6 +4398,10 @@ public class Renderer implements GLSurfaceView.Renderer {
         drawRain(cam);
         drawBirds(cam);
 
+        // TAA: لا نبني سجلاً تاريخياً أثناء الوقوف أو فور تغيير الكاميرا (شبح/ضبابية دائمة)
+        if (playerSpeed() < 0.6f || camModeChanged) taaReset = true;
+        camModeChanged = false;
+
         // نحفظ المصفوفة السابقة لـ TAA
         System.arraycopy(vpTmp, 0, prevVP, 0, 16);
         havePrevVP = true;
@@ -4304,6 +4411,7 @@ public class Renderer implements GLSurfaceView.Renderer {
     /** البحر: مربّع واحد عند y=0، الأمواج والانعكاس والزبد في الشيدر. */
     void drawWater() {
         if (progWater == 0 || texSky == 0) return;
+        GLES30.glDisable(GLES30.GL_CULL_FACE);        // سطح الماء يُرى من الوجهين
         GLES30.glDisable(GLES30.GL_BLEND);
         GLES30.glDepthMask(true);
         use(progWater);
@@ -4323,6 +4431,7 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 6);
         GLES30.glBindVertexArray(0);
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+        GLES30.glEnable(GLES30.GL_CULL_FACE);
     }
 
     /** رسم رباعي ملء الشاشة (بلا سمات: gl_VertexID). */
@@ -4552,7 +4661,10 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glUniform4f(uni("uParams"), BLOOM_AMT * (1f - nightK * 0.25f), 0.55f, 0f,
                 0.0009f + speedBlur * 0.02f);
         GLES30.glUniform4f(uni("uParams2"), 0.42f, 0.012f, 1.10f, speedBlur);
-        GLES30.glUniform4f(uni("uParams3"), focusDist, 26f, 0.55f, 0f);
+        // DOF كان يعمل دائماً (أقصى CoC 0.55 ⇒ نصف قطر 7.7 بكسل) فتبقى الصورة ضبابية
+        // حتى والسيارة واقفة على 0 كم/س. الآن: سينمائي فقط + أثناء الحركة + أضعف بكثير.
+        float dofAmt = (game != null && game.camMode == 3 && playerSpeed() > 4f) ? 0.16f : 0f;
+        GLES30.glUniform4f(uni("uParams3"), focusDist, 70f, dofAmt, 0f);
         quad();
 
         // ---- 9) FXAA → شاشة (تُمدَّد إلى مقاس السطح الحقيقي)
@@ -4641,6 +4753,10 @@ public class Renderer implements GLSurfaceView.Renderer {
             cascadeSplit[3] = 0f;
             return;
         }
+        // (1) على الجهاز البطيء (مستوى جودة 0) نُحدّث خرائط الظل إطاراً بعد إطار.
+        // الشمس ساكنة وحركة الكاميرا في إطار واحد صغيرة، فلا فرق بصرياً، والتوفّر كبير
+        // (4 طبقات × تضاريس + سيارات). نخرج قبل أي ربط FBO كي تبقى الحالة والمصفوفات متسقة.
+        if (qualityLevel == 0 && (frameNo & 1) == 1 && shadowValid) return;
         float fx = target[0] - cam[0], fy = target[1] - cam[1], fz = target[2] - cam[2];
         float fl = (float) Math.sqrt(fx * fx + fy * fy + fz * fz);
         if (fl < 1e-4f) { fx = 1f; fy = 0f; fz = 0f; fl = 1f; }
@@ -4678,6 +4794,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             drawCarsShadow();
         }
         cascadeSplit[3] = CASCADES;
+        shadowValid = true;
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
         GLES30.glDrawBuffers(1, new int[]{GLES30.GL_COLOR_ATTACHMENT0}, 0);
         GLES30.glEnable(GLES30.GL_CULL_FACE);
@@ -4894,6 +5011,7 @@ public class Renderer implements GLSurfaceView.Renderer {
     /** يرسم التضاريس الحقيقية (قريبة + بعيدة) ثم سطح الأسفلت الحقيقي. */
     void drawTerrain(float[] cam, float[] fr) {
         if (progTerr == 0) return;
+        GLES30.glDisable(GLES30.GL_CULL_FACE);        // تضاريس مفتوحة + تنّورة مقطوعة
         use(progTerr);
         setCommon();
         GLES30.glUniformMatrix4fv(tuProj, 1, false, proj, 0);
@@ -4922,6 +5040,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             GLES30.glDrawElements(GLES30.GL_TRIANGLES, roadCount, GLES30.GL_UNSIGNED_SHORT, 0);
             GLES30.glBindVertexArray(0);
         }
+        GLES30.glEnable(GLES30.GL_CULL_FACE);
     }
 
     void bindTerrTex() {
@@ -5305,6 +5424,7 @@ public class Renderer implements GLSurfaceView.Renderer {
 
     void drawVegetation(float[] cam) {
         if (vegVbo == 0 || texVeg == 0 || vegCount == 0) return;
+        GLES30.glDisable(GLES30.GL_CULL_FACE);        // بطاقات نبات ثنائية الوجه
         use(progVeg);
         setCommon();
         GLES30.glUniformMatrix4fv(veProj, 1, false, proj, 0);
@@ -5326,11 +5446,81 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glVertexAttribPointer(2, 1, GLES30.GL_FLOAT, false, st, 20);
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, vegCount);
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0);
+        GLES30.glEnable(GLES30.GL_CULL_FACE);
+    }
+
+    /** العناصر التي تحجب رؤية السائق داخل الكابينة (تُشطب فقط في نمط الكابينة). */
+    boolean cockpitOccluder(Gltf.Mat mt, Core.Car c) {
+        if (game == null || game.camMode != 1 || c == null || !c.isPlayer || mt == null) return false;
+        String n = mt.name == null ? "" : mt.name;
+        return n.startsWith("Seat") || n.startsWith("Headliner") || n.startsWith("Skin")
+                || n.startsWith("Carpet") || n.startsWith("Belt");
+    }
+
+    /** ظل تلامس ناعم تحت السيارة (كان غائباً تماماً ⇒ السيارة تبدو معلّقة بصرياً). */
+    void drawContactShadows(List<Core.Car> cars) {
+        if (progSoft == 0) return;
+        use(progSoft);
+        GLES30.glUniformMatrix4fv(soProj, 1, false, proj, 0);
+        GLES30.glUniformMatrix4fv(soView, 1, false, view, 0);
+        GLES30.glUniform1f(uni("uSoft"), 0.15f);
+        GLES30.glUniform1f(uni("uTime"), timeSec);
+        GLES30.glUniform3f(uni("uCam"), game.cam[0], game.cam[1], game.cam[2]);
+        GLES30.glUniform3f(uni("uSunC"), SUNC[0], SUNC[1], SUNC[2]);
+        GLES30.glUniform3f(uni("uSkyC"), SKYC[0], SKYC[1], SKYC[2]);
+        GLES30.glUniform3f(uni("uHazeC"), HAZE[0], HAZE[1], HAZE[2]);
+        GLES30.glUniform1f(uni("uFogD"), fogDens);
+        GLES30.glEnable(GLES30.GL_BLEND);
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA);
+        GLES30.glDepthMask(false);
+        GLES30.glDisable(GLES30.GL_CULL_FACE);
+        for (Core.Car c : cars) {
+            if (!nearCamera(c, 120f)) continue;
+            float up = 0.02f + Math.min(0.06f, Math.abs(c.y - game.track.yAt(c.s)));
+            float rx = 2.55f, rz = 4.15f;              // رقعة بيضاوية أطول من عرض السيارة قليلاً
+            float sy = c.y + up;                       // فوق الإسفلت قليلاً لتفادي التبادل
+            float ch = (float) Math.cos(c.h), sh2 = (float) Math.sin(c.h);
+            float[] quad = new float[6 * 9];
+            int q = 0;
+            for (int k = 0; k < 6; k++) {
+                float lx = ((k == 0 || k == 3 || k == 5) ? -1f : 1f) * rx;
+                float lz = ((k == 0 || k == 1 || k == 3) ? -1f : 1f) * rz;
+                float wx = c.x + ch * lx + sh2 * lz;
+                float wz = c.z - sh2 * lx + ch * lz;
+                quad[q++] = wx; quad[q++] = sy; quad[q++] = wz;
+                quad[q++] = (lx / rx) * 0.5f + 0.5f; quad[q++] = (lz / rz) * 0.5f + 0.5f;
+                quad[q++] = 0f; quad[q++] = 0f; quad[q++] = 0f; quad[q++] = 0.62f;
+            }
+            java.nio.FloatBuffer fb = java.nio.ByteBuffer.allocateDirect(quad.length * 4)
+                    .order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer();
+            fb.put(quad).position(0);
+            int[] vv = new int[2];
+            GLES30.glGenVertexArrays(1, vv, 0);
+            GLES30.glGenBuffers(1, vv, 1);
+            GLES30.glBindVertexArray(vv[0]);
+            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vv[1]);
+            GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, quad.length * 4, fb, GLES30.GL_STREAM_DRAW);
+            int st = 9 * 4;
+            GLES30.glEnableVertexAttribArray(0);
+            GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, st, 0);
+            GLES30.glEnableVertexAttribArray(1);
+            GLES30.glVertexAttribPointer(1, 2, GLES30.GL_FLOAT, false, st, 12);
+            GLES30.glEnableVertexAttribArray(2);
+            GLES30.glVertexAttribPointer(2, 4, GLES30.GL_FLOAT, false, st, 20);
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 6);
+            GLES30.glBindVertexArray(0);
+            GLES30.glDeleteVertexArrays(1, vv, 0);
+            GLES30.glDeleteBuffers(1, vv, 1);
+        }
+        GLES30.glEnable(GLES30.GL_CULL_FACE);
+        GLES30.glDepthMask(true);
+        GLES30.glDisable(GLES30.GL_BLEND);
     }
 
     void drawCarsAndFx() {
         List<Core.Car> cars = game.cars;
         drawShadows();
+        drawContactShadows(cars);
 
         // --- السيارات
         List<Core.Car> list = cars;
@@ -5617,6 +5807,12 @@ public class Renderer implements GLSurfaceView.Renderer {
 
     void drawPrim(GpuModel g, int k, Core.Car c) {
         Gltf.Mat mt = (g.matOf[k] >= 0 && g.matOf[k] < g.m.mats.length) ? g.m.mats[g.matOf[k]] : null;
+        // مواد المجسم المعلَّمة doubleSided (زجاج/جلد) تُرسم بلا إقصاء، والباقي بإقصاء الخلفي
+        // داخل الكابينة: نشطب عناصر تحجب الرؤية (مقعد/سقف/جلد) لسيارة اللاعب فقط
+        if (cockpitOccluder(mt, c)) return;
+        boolean twoSided = mt != null && mt.doubleSided;
+        if (twoSided) GLES30.glDisable(GLES30.GL_CULL_FACE);
+        else GLES30.glEnable(GLES30.GL_CULL_FACE);
         float[] bc = mt == null ? new float[]{0.7f, 0.7f, 0.72f, 1} : mt.baseColor;
         int img = mt == null ? -1 : mt.baseImage;
         boolean hasTex = img >= 0 && img < g.tex.length && g.tex[img] != 0;
@@ -5701,6 +5897,12 @@ public class Renderer implements GLSurfaceView.Renderer {
     int specIndexFor(GpuModel g) {
         for (int i = 0; i < gpu.length; i++) if (gpu[i] == g) return i;
         return -1;
+    }
+
+    /** سرعة اللاعب (كم/س) — تُستخدم لتعطيل تأثيرات الحركة عند الوقوف. */
+    float playerSpeed() {
+        if (game == null || game.player == null) return 0f;
+        return Math.abs(game.player.kmh());
     }
 
     static float hash01(float x) {
