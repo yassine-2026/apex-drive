@@ -216,6 +216,26 @@ public final class Terrain {
         draw(camX, camZ, camDirX, camDirZ, null);
     }
 
+
+    /** رسم عمق فقط لخرائط الظلال — مع استبعاد القطع خارج مدى الطبقة. */
+    public void drawShadow(float camX, float camZ, float maxDist) {
+        if (vao == null) return;
+        float ext = chunkCells * step;
+        float md = maxDist;
+        for (int cz = 0; cz < cv; cz++) {
+            for (int cx = 0; cx < cu; cx++) {
+                int ci = cz * cu + cx;
+                float ccx = minX + (cx * chunkCells + chunkCells * 0.5f) * step;
+                float ccz = minZ + (cz * chunkCells + chunkCells * 0.5f) * step;
+                float dx = ccx - camX, dz = ccz - camZ;
+                if (dx * dx + dz * dz > md * md) continue;
+                GLES30.glBindVertexArray(vao[ci]);
+                GLES30.glDrawElements(GLES30.GL_TRIANGLES, count[ci], GLES30.GL_UNSIGNED_SHORT, 0);
+            }
+        }
+        GLES30.glBindVertexArray(0);
+    }
+
     public void draw(float camX, float camZ, float camDirX, float camDirZ, float[] frustum) {
         if (vao == null) return;
         float dd = drawDistance;

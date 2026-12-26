@@ -1,0 +1,61 @@
+in vec3 vN; in vec3 vW; in vec2 vUV;
+uniform vec4 uBase;
+uniform sampler2D uTex;
+uniform vec4 uPaint;
+uniform vec3 uEmis;
+uniform float uMetal, uRough, uAlpha, uCutoff, uHasTex, uPaintOn, uClear, uEmisK, uEnvK;
+uniform float uDirt;      // 0 = نظيف، 1 = غبار الصحراء
+layout(location = 0) out vec4 oc;
+layout(location = 1) out vec4 og;
+
+void main() {
+  vec4 texel = uHasTex > 0.5 ? texture(uTex, vUV) : vec4(1.0);
+  vec4 base = uBase * texel;
+  vec3 alb = srgb(base.rgb);
+  float metal = clamp(uMetal, 0.0, 1.0);
+  if (uPaintOn > 0.5) { alb = uPaint.rgb; metal = uPaint.a; }
+  float rough = clamp(uRough, 0.055, 1.0);
+  vec3 N = normalize(vN); vec3 V = normalize(uCam - vW); if (dot(N, V) < 0.0) N = -N;
+  vec3 L = normalize(uSun); vec3 H = normalize(L + V);
+  float ndl = max(dot(N, L), 0.0), ndv = max(dot(N, V), 0.0), ndh = max(dot(N, H), 0.0);
+  float sh = sunShadow(vW, N);
+  float a = max(rough * rough, 0.0025), a2 = a * a;
+  float D = a2 / (PI * pow(ndh * ndh * (a2 - 1.0) + 1.0, 2.0));
+  float G = 0.25 / max(ndv * ndl, 0.02);
+  vec3 F0 = mix(vec3(0.042), alb, metal);
+  vec3 F = F0 + (vec3(1.0) - F0) * pow(1.0 - max(dot(V, H), 0.0), 5.0);
+  vec3 spec = uSunC * D * G * F * ndl * 0.85 * sh;
+
+  float fres = pow(1.0 - ndv, 5.0);
+  vec3 R = reflect(-V, N);
+  vec3 env = iblSpec(R, rough) * uEnvK;
+  vec3 col = alb * (1.0 - metal) * (uSunC * ndl * sh * 0.92 + uSkyC * (0.42 + 0.58 * N.y) * 0.95);
+  col += alb * (1.0 - metal) * iblDiff(N) * 0.55 * mix(0.35, 1.0, sh);
+  col += env * (F0 + (vec3(1.0) - F0) * fres) * (1.0 - rough * 0.55) * 0.95;
+  col += spec;
+  if (uClear > 0.5) {                       // ورنيش (clearcoat)
+    float ac = 0.0196;
+    float Dc = ac / (PI * pow(ndh * ndh * (ac - 1.0) + 1.0, 2.0));
+    vec3 Fc = vec3(0.05) + (vec3(1.0) - vec3(0.05)) * pow(1.0 - ndv, 5.0);
+    col += uSunC * Dc * G * Fc * ndl * 1.15 * sh;
+    col += iblSpec(R, 0.05) * Fc * (1.0 - ndv * 0.4) * 0.60 * uEnvK;
+  }
+  // طبقة معدنية دقيقة (flakes) على الطلاء
+  if (uPaintOn > 0.5) {
+    float flake = hash21(floor(vW.xz * 900.0) + floor(vW.y * 900.0));
+    col *= 0.94 + 0.14 * flake;
+  }
+  // غبار الصحراء على الأسطح المائلة للأعلى
+  if (uDirt > 0.001) {
+    float d = uDirt * smoothstep(0.15, 0.85, N.y) * (0.55 + 0.45 * fbm5(vW.xz * 2.4 + vW.y));
+    col = mix(col, srgb(vec3(0.62, 0.52, 0.38)) * (uSunC * ndl * 0.6 + uSkyC), d * 0.75);
+  }
+  col += alb * 2.4 * uEmisK + uEmis * 6.0 * uEmisK;
+  float rim = pow(1.0 - ndv, 3.2);
+  col += uSunC * rim * 0.30 * (0.35 + 0.65 * max(dot(N, normalize(vec3(uSun.x, 0.0, uSun.z))), 0.0)) * mix(0.25, 1.0, sh);
+  col = applyHaze(col, vW);
+  float aout = base.a * uAlpha;
+  if (aout < uCutoff) discard;
+  og = vec4(N * 0.5 + 0.5, (0.0 + clamp(rough, 0.0, 0.999)) / 5.0);
+  oc = vec4(col, aout);
+}

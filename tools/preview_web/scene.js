@@ -41,6 +41,12 @@ function persp(f, ar, nn, ff) {
   o[0] = t / ar; o[5] = t; o[10] = (ff + nn) / (nn - ff); o[11] = -1; o[14] = 2 * ff * nn / (nn - ff);
   return o;
 }
+function ortho(l, r, b, t, nn, ff) {
+  const o = new Float32Array(16);
+  o[0] = 2 / (r - l); o[5] = 2 / (t - b); o[10] = -2 / (ff - nn);
+  o[12] = -(r + l) / (r - l); o[13] = -(t + b) / (t - b); o[14] = -(ff + nn) / (ff - nn); o[15] = 1;
+  return o;
+}
 function lookAt(e, c, up) {
   let z = [e[0] - c[0], e[1] - c[1], e[2] - c[2]];
   let l = Math.hypot(z[0], z[1], z[2]); z = z.map(v => v / l);
@@ -101,14 +107,20 @@ async function main() {
     : SH.FS_SKY;
   const skyP = prog(SH.VS_SKY, skyFS), terrP = prog(SH.VS_TERR, SH.FS_TERR),
     watP = prog(SH.VS_WATER, SH.FS_WATER), brP = prog(SH.VS_POST, SH.FS_BRIGHT),
-    blP = prog(SH.VS_POST, SH.FS_BLUR), poP = prog(SH.VS_POST, SH.FS_POST);
-  const uSky = U(skyP, ['uInvVP', 'uSky', 'uSun', 'uSunC', 'uSkyC', 'uHazeC', 'uCam', 'uFogD', 'uTime']);
+    blP = prog(SH.VS_POST, SH.FS_BLUR), fisP = prog(SH.VS_POST, SH.FS_FINAL),
+    shP = prog(SH.VS_SHADOW, SH.FS_EMPTY), cubeP = prog(SH.VS_CUBE, SH.FS_CUBE);
+  const ENV = ['uShadow', 'uIBL', 'uLightVP', 'uCascadeSplit', 'uNight', 'uWet', 'uSand', 'uBakeK', 'uWind'];
+  const uSky = U(skyP, ['uInvVP', 'uSky', 'uSun', 'uSunC', 'uSkyC', 'uHazeC', 'uCam', 'uFogD', 'uTime'].concat(ENV));
   const uT = U(terrP, ['uProj', 'uView', 'uSun', 'uSunC', 'uSkyC', 'uHazeC', 'uCam', 'uFogD', 'uTime', 'uMode',
-    'uTA', 'uTB', 'uTC', 'uTD', 'uTE', 'uTF', 'uTG', 'uTH']);
+    'uTA', 'uTB', 'uTC', 'uTD', 'uTE', 'uTF', 'uTG', 'uTH'].concat(ENV));
   const uW = U(watP, ['uProj', 'uView', 'uSun', 'uSunC', 'uSkyC', 'uHazeC', 'uCam', 'uFogD', 'uTime',
-    'uSky', 'uShore', 'uShoreHalf', 'uDeepC', 'uShallowC']);
+    'uSky', 'uShore', 'uShoreHalf', 'uDeepC', 'uShallowC'].concat(ENV));
   const uB = U(brP, ['uTex', 'uThresh']), uBl = U(blP, ['uTex', 'uDir']),
-    uP = U(poP, ['uTex', 'uBloom', 'uExpo', 'uBloomAmt', 'uBlur', 'uVig', 'uGrain', 'uSat', 'uSunScreen']);
+    uS = U(shP, ['uLightVP', 'uModel']),
+    uC = U(cubeP, ['uSkyTex', 'uFace', 'uRough', 'uGain']),
+    uF = U(fisP, ['uColor', 'uBloom', 'uGod', 'uExposure', 'uDepth', 'uLUT', 'uTexel', 'uProj',
+      'uSunScreen', 'uParams', 'uParams2', 'uParams3', 'uInvProj']);
+
 
   const T = {};
   for (const k in IMGS) { const im = await loadImg(IMGS[k]); T[k] = texFrom(im, k === 'sky'); }
@@ -205,6 +217,111 @@ async function main() {
   }
   const hdr = mkFbo(W, Hh), bA = mkFbo(W / 4, Hh / 4), bB = mkFbo(W / 4, Hh / 4);
 
+  // ================= ظلال متعددة الطبقات (CSM×3) =================
+  const SHADOW = 1024, CASC = 3, R = 760;
+  const shadowTex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, shadowTex);
+  gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.DEPTH_COMPONENT24, SHADOW, SHADOW, CASC, 0,
+      gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const shFbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, shFbo);
+  gl.drawBuffers([gl.NONE]);
+  gl.viewport(0, 0, SHADOW, SHADOW);
+  gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
+  const IDENT = new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+  const ctr = [camPos[0] + 70, 0, camPos[2] + 70];
+  const eyeL = [ctr[0] + SUN[0] * R * 2, SUN[1] * R * 2 + 2, ctr[2] + SUN[2] * R * 2];
+  const lv = lookAt(eyeL, ctr, [0, 1, 0]);
+  const lp = ortho(-R, R, -R, R, 0.1, R * 5);
+  const lvp = mul(lp, lv);
+  const lvpArr = new Float32Array(48);
+  for (let c = 0; c < CASC; c++) lvpArr.set(lvp, c * 16);
+  gl.useProgram(shP);
+  gl.uniformMatrix4fv(uS.uModel, false, IDENT);
+  gl.uniformMatrix4fv(uS.uLightVP, false, lvp);
+  for (let c = 0; c < CASC; c++) {
+    gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, shadowTex, 0, c);
+    gl.clearDepth(1.0); gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.bindVertexArray(tVao);
+    gl.drawElements(gl.TRIANGLES, idxArr.length, gl.UNSIGNED_INT, 0);
+  }
+  gl.bindVertexArray(null);
+
+  // ================= بيئة IBL مسبقة الترشيح =================
+  const iblTex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_CUBE_MAP, iblTex);
+  for (let f = 0; f < 6; f++)
+    gl.texImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + f, 0, gl.RGBA8, 128, 128, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const iblFbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, iblFbo);
+  gl.useProgram(cubeP);
+  gl.activeTexture(gl.TEXTURE0 + 9); gl.bindTexture(gl.TEXTURE_2D, T.sky);
+  gl.uniform1i(uC.uSkyTex, 9); gl.uniform1f(uC.uRough, 0.0); gl.uniform1f(uC.uGain, 1.45);
+  gl.viewport(0, 0, 128, 128); gl.disable(gl.DEPTH_TEST);
+  for (let f = 0; f < 6; f++) {
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0,
+        gl.TEXTURE_CUBE_MAP_POSITIVE_X + f, iblTex, 0);
+    gl.uniform1i(uC.uFace, f);
+    gl.bindVertexArray(qVao); gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+  gl.bindVertexArray(null);
+  gl.bindTexture(gl.TEXTURE_CUBE_MAP, iblTex);
+  gl.generateMipmap(gl.TEXTURE_CUBE_MAP);
+
+  // ================= LUT ثلاثي الأبعاد 16³ =================
+  const LUTN = 16, lutData = new Uint8Array(LUTN * LUTN * LUTN * 3);
+  let li = 0;
+  for (let b = 0; b < LUTN; b++) for (let g = 0; g < LUTN; g++) for (let r = 0; r < LUTN; r++) {
+    let rr = r / (LUTN - 1), gg = g / (LUTN - 1), bb = b / (LUTN - 1);
+    // منحنى S لطيف + دفء في الظلال + برودة في الإضاءة (تدريج سينمائي)
+    const sc = v => Math.min(1, Math.max(0, v * v * (3 - 2 * v) * 0.88 + v * 0.12));
+    rr = sc(rr); gg = sc(gg); bb = sc(bb);
+    rr = Math.min(1, rr * 1.035 + 0.006); gg = Math.min(1, gg * 1.005);
+    bb = Math.min(1, bb * 0.975 + 0.004);
+    lutData[li++] = Math.round(rr * 255); lutData[li++] = Math.round(gg * 255); lutData[li++] = Math.round(bb * 255);
+  }
+  const lutTex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_3D, lutTex);
+  gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGB8, LUTN, LUTN, LUTN, 0, gl.RGB, gl.UNSIGNED_BYTE, lutData);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+
+  // نسيج 1×1 مساعد (تعريض/أشعة/عمق وهمي)
+  function oneByOne(internal, fmt, type, px) {
+    const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, internal, 1, 1, 0, fmt, type, px);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    return t;
+  }
+  const expoTex = oneByOne(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
+  const godTex = oneByOne(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+  const depthTex = oneByOne(gl.R8, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array([255]));
+
+  function bindEnv(u) {
+    gl.activeTexture(gl.TEXTURE0 + 8); gl.bindTexture(gl.TEXTURE_2D_ARRAY, shadowTex);
+    gl.uniform1i(u.uShadow, 8);
+    gl.activeTexture(gl.TEXTURE0 + 9); gl.bindTexture(gl.TEXTURE_CUBE_MAP, iblTex);
+    gl.uniform1i(u.uIBL, 9);
+    gl.uniformMatrix4fv(u.uLightVP, false, lvpArr);
+    gl.uniform4f(u.uCascadeSplit, 240, 520, R, CASC);
+    gl.uniform1f(u.uNight, 0.0); gl.uniform1f(u.uWet, 0.0); gl.uniform1f(u.uSand, 0.0);
+    gl.uniform1f(u.uBakeK, 1.0); gl.uniform3f(u.uWind, 2.2, 0.0, 0.9);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
+
   gl.bindFramebuffer(gl.FRAMEBUFFER, hdr.f); gl.viewport(0, 0, W, Hh);
   gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.enable(gl.DEPTH_TEST);
@@ -216,6 +333,7 @@ async function main() {
   gl.uniform3fv(uSky.uSun, SUN); gl.uniform3fv(uSky.uSunC, SUNC); gl.uniform3fv(uSky.uSkyC, SKYC);
   gl.uniform3fv(uSky.uHazeC, HAZE); gl.uniform3fv(uSky.uCam, camPos); gl.uniform1f(uSky.uFogD, FOGD);
   gl.uniform1f(uSky.uTime, 12.0);
+  bindEnv(uSky);
   gl.bindVertexArray(skyVao); gl.drawArrays(gl.TRIANGLES, 0, 3);
   gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
 
@@ -227,6 +345,7 @@ async function main() {
   const binds = [[T.gndA, 'uTA'], [T.gndN, 'uTB'], [T.rockA, 'uTC'], [T.rockN, 'uTD'],
     [T.roadA, 'uTE'], [T.roadN, 'uTF'], [T.sandA, 'uTG'], [T.sandN, 'uTH']];
   binds.forEach((b, i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, b[0]); gl.uniform1i(uT[b[1]], i); });
+  bindEnv(uT);
   gl.bindVertexArray(tVao); gl.drawElements(gl.TRIANGLES, idxArr.length, gl.UNSIGNED_INT, 0);
   gl.bindVertexArray(null);
 
@@ -239,6 +358,7 @@ async function main() {
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, shoreTex); gl.uniform1i(uW.uShore, 1);
   gl.uniform1f(uW.uShoreHalf, span);
   gl.uniform3f(uW.uDeepC, 0.020, 0.075, 0.115); gl.uniform3f(uW.uShallowC, 0.085, 0.330, 0.340);
+  bindEnv(uW);
   gl.bindVertexArray(wVao); gl.drawArrays(gl.TRIANGLES, 0, 6);
   gl.bindVertexArray(null);
 
@@ -254,13 +374,22 @@ async function main() {
   gl.uniform2f(uBl.uDir, 0, 1 / (Hh / 4)); gl.drawArrays(gl.TRIANGLES, 0, 3);
 
   gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, Hh);
-  gl.useProgram(poP);
-  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, hdr.c); gl.uniform1i(uP.uTex, 0);
-  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, bA.c); gl.uniform1i(uP.uBloom, 1);
-  gl.uniform1f(uP.uExpo, 1.05); gl.uniform1f(uP.uBloomAmt, 0.62); gl.uniform1f(uP.uBlur, 0.0);
-  gl.uniform1f(uP.uVig, 0.42); gl.uniform1f(uP.uGrain, 0.012); gl.uniform1f(uP.uSat, 1.10);
-  gl.uniform3f(uP.uSunScreen, 0.62, 0.58, 0.85);
-  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.useProgram(fisP);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, hdr.c); gl.uniform1i(uF.uColor, 0);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, bA.c); gl.uniform1i(uF.uBloom, 1);
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, godTex); gl.uniform1i(uF.uGod, 2);
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, expoTex); gl.uniform1i(uF.uExposure, 3);
+  gl.activeTexture(gl.TEXTURE0 + 11); gl.bindTexture(gl.TEXTURE_2D, depthTex); gl.uniform1i(uF.uDepth, 11);
+  gl.activeTexture(gl.TEXTURE0 + 13); gl.bindTexture(gl.TEXTURE_3D, lutTex); gl.uniform1i(uF.uLUT, 13);
+  gl.uniform2f(uF.uTexel, 1 / W, 1 / Hh);
+  gl.uniformMatrix4fv(uF.uProj, false, proj);
+  gl.uniformMatrix4fv(uF.uInvProj, false, invert(proj));
+  gl.uniform3f(uF.uSunScreen, 0.62, 0.60, 0.85);
+  gl.uniform4f(uF.uParams, 0.62, 0.55, 0.0, 0.0009);
+  gl.uniform4f(uF.uParams2, 0.42, 0.012, 1.10, 0.0);
+  gl.uniform4f(uF.uParams3, 60.0, 40.0, 0.0, 0.0);
+  gl.bindVertexArray(qVao); gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.bindVertexArray(null);
   let nanCount = 0;
   for (let i = 0; i < verts.length; i++) if (!isFinite(verts[i])) nanCount++;
   console.log('CAM ' + JSON.stringify(camPos) + ' roadY=' + PY[C].toFixed(2) +

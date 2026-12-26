@@ -12,6 +12,11 @@ for m in re.finditer(r'static final String (VS_[A-Z]+|FS_[A-Z]+|GLSL_COMMON)\s*=
 common = blocks['GLSL_COMMON']
 out = {}
 for k, v in blocks.items():
-    out[k] = v if k == 'GLSL_COMMON' else '#version 300 es\n' + common + v
+    if k == 'GLSL_COMMON':
+        out[k] = v
+    elif k == 'VS_SHADOW' or 'uniform vec3 uSunC' in v:
+        out[k] = '#version 300 es\n' + v
+    else:
+        out[k] = '#version 300 es\n' + common + v
 json.dump(out, open('/tmp/sh.json', 'w'))
-print('استُخرج', len(out), 'شيدر؛  FS_POST أول سطرين:', repr(out['FS_POST'][:60]))
+print('استُخرج', len(out), 'شيدر')

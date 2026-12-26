@@ -130,6 +130,15 @@ public class Renderer implements GLSurfaceView.Renderer {
     private int wProj, wView, wSky, wShore, wShoreHalf, wDeep, wShallow;
     private int brTex, brThresh, blTex, blDir;
     private int poTex, poBloom, poExpo, poBloomAmt, poBlur, poVig, poGrain, poSat, poSunScreen;
+    private int progCopy;
+    final float[] invProj = new float[16], jitterOff = new float[2];
+    final float[] lview = new float[16], lproj = new float[16], lvp = new float[16];
+    final float[] shadowEnd = {26f, 78f, 240f}, shadowStart = {0f, 26f, 78f};
+    // الوقت والطقس
+    float todHours = 17.35f, weatherT = 0f, wetTarget = 0f, sandTarget = 0f;
+    boolean dayCycle = true, autoWeather = true;
+    int birdVaoB = 0, birdVboB = 0, birdCountB = 0;
+    int rainVaoB = 0;
     private int waterVao, waterVbo;
     private int texShore;
     private int hdrFbo, hdrColor, hdrDepth, bloomFboA, bloomFboB, bloomTexA, bloomTexB;
@@ -138,6 +147,42 @@ public class Renderer implements GLSurfaceView.Renderer {
     private final float[] sunScreen = new float[3];
     float bloomThresh = 0.85f;
     float speedBlur = 0f;
+    // ===== 3.0: ظلال متعددة الطبقات + SSAO/SSR/TAA/DOF/تكيّف تعريض/LUT =====
+    private int progShadow, progCube, progLum, progAdapt, progSsaoObj, progSsr, progCombine,
+            progTaa, progGod, progFinal, progFxaa, progRain, progBird;
+    private int quadVao, gbufTex, hdrDepthTex;
+    private int msaaFbo, msaaColorRb, msaaGbufRb, msaaDepthRb;
+    boolean msaaOn = false;
+    private int ssaoFbo, ssaoTex, ssaoFbo2, ssaoTex2, ssrFbo, ssrTex,
+            combineFbo, combineTex, taaFbo, taaTex, taaHistFbo, taaHistTex,
+            godFbo, godTex, lumFbo, lumTex, expFbo, expTexA, expTexB,
+            finalFbo, finalTex, shadowFbo, shadowTex, cubeTex, lutTex;
+    boolean taaReset = true;
+    int expPing = 0, frameNo = 0;
+    static final int SHADOW_SIZE = 1024, CASCADES = 3;
+    static final int UNIT_SHADOW = 8, UNIT_IBL = 9, UNIT_SKY = 10, UNIT_DEPTH = 11, UNIT_GBUF = 12,
+            UNIT_LUT = 13;
+    final float[] lightVP = new float[CASCADES * 16];
+    final float[] prevVP = new float[16];
+    final float[] cascadeSplit = new float[4];
+    boolean havePrevVP = false;
+    float focusDist = 14f, autoExp = 1.0f;
+    boolean qualityHigh = true;      // SSR/TAA/أشعة الشمس — تُخفَّض تلقائياً عند بطء الجهاز
+    long gpuNanosAvg = 0;
+    // حالة الجو/الوقت
+    float nightK = 0f, wetK = 0f, sandK = 0f;
+    final float[] sunDir = {0.9936f, 0.1736f, -0.1051f};
+    final float[] sunCol = {3.10f, 2.05f, 1.10f};
+    final float[] skyCol = {0.150f, 0.185f, 0.260f};
+    final float[] hazeCol = {0.880f, 0.615f, 0.400f};
+    float fogDens = 0.00042f;
+    // مطر وجزيئات
+    int rainVbo = 0, rainN = 0;
+    java.nio.FloatBuffer rainBuf;
+    final float[] windVec = {2.2f, 0f, 0.9f};
+    // حيوانات/جماهير
+    int birdVbo = 0, birdCount = 0, crowdVbo = 0, crowdCount = 0;
+
 
     // تضاريس وأسفلت حقيقيان
     Terrain terrNear, terrFar;
@@ -210,398 +255,2597 @@ public class Renderer implements GLSurfaceView.Renderer {
     /* ============ شيدرات 3.0 — HDR خطّي + غروب ذهبي + ماء + ما بعد المعالجة ============ */
     static final String GLSL_COMMON = "" +
             "precision highp float;\n" +
-            "uniform vec3 uSun,uSunC,uSkyC,uHazeC,uCam;\n" +
-            "uniform float uFogD,uTime;\n" +
-            "const float PI=3.14159265359;\n" +
-            "float hash21(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }\n" +
-            "float vn(vec2 p){ vec2 i=floor(p); vec2 f=fract(p); f=f*f*(3.0-2.0*f);\n" +
-            "  float a=hash21(i), b=hash21(i+vec2(1.0,0.0)), c=hash21(i+vec2(0.0,1.0)), d=hash21(i+vec2(1.0,1.0));\n" +
-            "  return mix(mix(a,b,f.x),mix(c,d,f.x),f.y); }\n" +
-            "float fbm5(vec2 p){ float s=0.0; float a=0.5; for(int i=0;i<5;i++){ s+=a*vn(p); p*=2.03; a*=0.5; } return s; }\n" +
-            "vec3 srgb(vec3 c){ return pow(max(c,vec3(0.0)),vec3(2.2)); }\n" +
-            "vec3 aces(vec3 x){ return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14),0.0,1.0); }\n" +
-            "vec2 skyUV(vec3 d){ return vec2(atan(d.z,d.x)/6.2831853+0.5, acos(clamp(d.y,-1.0,1.0))/3.1415926); }\n" +
-            "vec3 hazeCol(vec3 wp){\n" +
-            "  vec3 vr = normalize(wp-uCam);\n" +
-            "  float d = length(uCam-wp);\n" +
-            "  float f = 1.0-exp(-pow(d*uFogD,1.9));\n" +
-            "  float fwd = max(dot(vr,normalize(uSun)),0.0);\n" +
-            "  return mix(vec3(0.0), uHazeC*(1.0+1.9*pow(fwd,5.0)), clamp(f,0.0,0.97));\n" +
+            "precision highp sampler2DArray;\n" +
+            "precision highp sampler3D;\n" +
+            "precision highp samplerCube;\n" +
+            "// ===== النظام المشترك: سماء/ضباب + ظلال متعددة الطبقات + IBL =====\n" +
+            "uniform vec3 uSun;        // اتجاه الشمس (وحدة)\n" +
+            "uniform vec3 uSunC;       // لون الشمس × الشدة\n" +
+            "uniform vec3 uSkyC;       // إضاءة السماء المحيطة\n" +
+            "uniform vec3 uHazeC;      // لون الضباب الدافئ\n" +
+            "uniform vec3 uCam;\n" +
+            "uniform float uFogD;\n" +
+            "uniform float uTime;\n" +
+            "uniform float uNight;     // 0 = نهار، 1 = ليل\n" +
+            "uniform float uWet;       // 0 = جاف، 1 = مطر\n" +
+            "uniform float uSand;      // شدة العاصفة الرملية 0..1\n" +
+            "uniform float uBakeK;     // وزن الإضاءة المخبوزة (يقلّ ليلاً)\n" +
+            "uniform mat4 uLightVP[3];\n" +
+            "uniform vec4 uCascadeSplit;      // x,y,z = نهاية كل طبقة (م)، w = العدد\n" +
+            "uniform sampler2DArray uShadow;\n" +
+            "uniform samplerCube uIBL;\n" +
+            "\n" +
+            "const float PI = 3.14159265359;\n" +
+            "\n" +
+            "float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+            "float vn(vec2 p) {\n" +
+            "  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n" +
+            "  float a = hash21(i), b = hash21(i + vec2(1, 0)), c = hash21(i + vec2(0, 1)), d = hash21(i + vec2(1, 1));\n" +
+            "  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n" +
             "}\n" +
-            "vec3 applyHaze(vec3 col, vec3 wp){ vec3 h=hazeCol(wp); float k=clamp(length(h)/max(length(uHazeC),1e-4),0.0,1.0); return col*(1.0-k)+h; }\n";
+            "float fbm5(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * vn(p); p *= 2.03; a *= 0.5; } return s; }\n" +
+            "vec3 srgb(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }\n" +
+            "vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" +
+            "vec2 skyUV(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.1415926); }\n" +
+            "\n" +
+            "vec3 hazeCol(vec3 wp) {\n" +
+            "  vec3 vr = normalize(wp - uCam);\n" +
+            "  float d = length(uCam - wp);\n" +
+            "  float f = 1.0 - exp(-pow(d * uFogD, 1.9));\n" +
+            "  float fwd = max(dot(vr, normalize(uSun)), 0.0);\n" +
+            "  vec3 base = uHazeC * mix(0.32, 1.0, 1.0 - uNight) * (1.0 + 1.15 * uSand);\n" +
+            "  return mix(vec3(0.0), base * (1.0 + 1.9 * pow(fwd, 5.0)), clamp(f, 0.0, 0.97));\n" +
+            "}\n" +
+            "vec3 applyHaze(vec3 col, vec3 wp) {\n" +
+            "  vec3 h = hazeCol(wp);\n" +
+            "  float k = clamp(length(h) / max(length(uHazeC) * mix(0.32, 1.0, 1.0 - uNight), 1e-4), 0.0, 1.0);\n" +
+            "  return col * (1.0 - k) + h;\n" +
+            "}\n" +
+            "\n" +
+            "// ===== ظلال متعددة الطبقات (3 cascades) =====\n" +
+            "float pcfShadow(vec3 wp, vec3 N, float layer) {\n" +
+            "  vec4 sp = uLightVP[int(layer)] * vec4(wp, 1.0);\n" +
+            "  vec3 sc = sp.xyz / sp.w;\n" +
+            "  sc = sc * 0.5 + 0.5;\n" +
+            "  if (sc.z > 1.0 || sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0) return 1.0;\n" +
+            "  float ndl = max(dot(N, normalize(uSun)), 0.0);\n" +
+            "  float bias = mix(0.0035, 0.0008, ndl) / (1.0 + layer * 0.9);\n" +
+            "  float sum = 0.0;\n" +
+            "  float texel = 1.0 / 1024.0;\n" +
+            "  for (int y = -1; y <= 1; y++) {\n" +
+            "    for (int x = -1; x <= 1; x++) {\n" +
+            "      float d = texture(uShadow, vec3(sc.xy + vec2(x, y) * texel, layer)).r;\n" +
+            "      sum += (sc.z - bias > d) ? 0.0 : 1.0;\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return sum / 9.0;\n" +
+            "}\n" +
+            "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
+            "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  float d = length(wp - uCam);\n" +
+            "  float layer = 0.0;\n" +
+            "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
+            "  else if (uCascadeSplit.w > 1.5 && d > uCascadeSplit.y) layer = 1.0;\n" +
+            "  float s = pcfShadow(wp, N, layer);\n" +
+            "  // تنعيم الانتقال بين الطبقات\n" +
+            "  float bandD = layer < 0.5 ? uCascadeSplit.x : (layer < 1.5 ? uCascadeSplit.y : 0.0);\n" +
+            "  if (layer < 1.5 && bandD > 1.0) {\n" +
+            "    float f = smoothstep(bandD * 0.82, bandD, d);\n" +
+            "    if (f > 0.001 && layer + 1.0 < uCascadeSplit.w) {\n" +
+            "      s = mix(s, pcfShadow(wp, N, layer + 1.0), f);\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return mix(1.0, s, 0.94);\n" +
+            "}\n" +
+            "\n" +
+            "// ===== إضاءة بيئية مُصفّاة مسبقاً من الـHDRI =====\n" +
+            "vec3 iblSpec(vec3 R, float rough) {\n" +
+            "  return textureLod(uIBL, R, clamp(rough * 6.0, 0.0, 6.0)).rgb;\n" +
+            "}\n" +
+            "vec3 iblDiff(vec3 N) {\n" +
+            "  // أعلى مستويات الخريطة = إشعاع منتشر تقريبي\n" +
+            "  return textureLod(uIBL, N, 7.0).rgb;\n" +
+            "}\n";
+
+
+    static final String VS_SHADOW = "#version 300 es\n" +
+            "layout(location = 0) in vec3 aPos;\n" +
+            "uniform mat4 uLightVP;\n" +
+            "uniform mat4 uModel;\n" +
+            "void main() {\n" +
+            "  gl_Position = uLightVP * uModel * vec4(aPos, 1.0);\n" +
+            "}\n";
 
     static final String VS_MAIN = "#version 300 es\n" +
-            "layout(location=0) in vec3 aPos;\n" +
-            "layout(location=1) in vec3 aNrm;\n" +
-            "layout(location=2) in vec3 aCol;\n" +
-            "uniform mat4 uProj,uView,uModel;\n" +
-            "out vec3 vN,vC,vW;\n" +
-            "void main(){ vec4 w=uModel*vec4(aPos,1.0); vW=w.xyz; vN=mat3(uModel)*aNrm; vC=aCol;\n" +
-            "  gl_Position=uProj*uView*w; }\n";
+            "layout(location = 0) in vec3 aPos;\n" +
+            "layout(location = 1) in vec3 aNrm;\n" +
+            "layout(location = 2) in vec3 aCol;\n" +
+            "uniform mat4 uProj, uView, uModel;\n" +
+            "uniform mat3 uNrmM;\n" +
+            "out vec3 vN; out vec3 vW; out vec3 vCol;\n" +
+            "void main() {\n" +
+            "  vec4 w = uModel * vec4(aPos, 1.0);\n" +
+            "  vW = w.xyz; vN = uNrmM * aNrm; vCol = aCol;\n" +
+            "  gl_Position = uProj * uView * w;\n" +
+            "}\n";
 
-    static final String FS_MAIN = "#version 300 es\n" + GLSL_COMMON +
-            "in vec3 vN,vC,vW;\n" +
-            "out vec4 oc;\n" +
-            "void main(){\n" +
-            "  vec3 N=normalize(vN); vec3 V=normalize(uCam-vW); if(dot(N,V)<0.0) N=-N;\n" +
-            "  vec3 L=normalize(uSun);\n" +
-            "  float ndl=max(dot(N,L),0.0);\n" +
-            "  vec3 base=srgb(vC);\n" +
-            "  vec3 col=base*(uSunC*ndl*0.95+uSkyC*(0.42+0.58*N.y));\n" +
-            "  vec3 H=normalize(L+V);\n" +
-            "  float sp=pow(max(dot(N,H),0.0),70.0);\n" +
-            "  col+=uSunC*sp*0.30*(0.35+0.65*base.g);\n" +
-            "  col=applyHaze(col,vW);\n" +
-            "  oc=vec4(col,1.0);\n" +
+    static final String FS_MAIN = "#version 300 es\n" +
+            "precision highp float;\n" +
+            "precision highp sampler2DArray;\n" +
+            "precision highp sampler3D;\n" +
+            "precision highp samplerCube;\n" +
+            "// ===== النظام المشترك: سماء/ضباب + ظلال متعددة الطبقات + IBL =====\n" +
+            "uniform vec3 uSun;        // اتجاه الشمس (وحدة)\n" +
+            "uniform vec3 uSunC;       // لون الشمس × الشدة\n" +
+            "uniform vec3 uSkyC;       // إضاءة السماء المحيطة\n" +
+            "uniform vec3 uHazeC;      // لون الضباب الدافئ\n" +
+            "uniform vec3 uCam;\n" +
+            "uniform float uFogD;\n" +
+            "uniform float uTime;\n" +
+            "uniform float uNight;     // 0 = نهار، 1 = ليل\n" +
+            "uniform float uWet;       // 0 = جاف، 1 = مطر\n" +
+            "uniform float uSand;      // شدة العاصفة الرملية 0..1\n" +
+            "uniform float uBakeK;     // وزن الإضاءة المخبوزة (يقلّ ليلاً)\n" +
+            "uniform mat4 uLightVP[3];\n" +
+            "uniform vec4 uCascadeSplit;      // x,y,z = نهاية كل طبقة (م)، w = العدد\n" +
+            "uniform sampler2DArray uShadow;\n" +
+            "uniform samplerCube uIBL;\n" +
+            "\n" +
+            "const float PI = 3.14159265359;\n" +
+            "\n" +
+            "float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+            "float vn(vec2 p) {\n" +
+            "  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n" +
+            "  float a = hash21(i), b = hash21(i + vec2(1, 0)), c = hash21(i + vec2(0, 1)), d = hash21(i + vec2(1, 1));\n" +
+            "  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n" +
+            "}\n" +
+            "float fbm5(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * vn(p); p *= 2.03; a *= 0.5; } return s; }\n" +
+            "vec3 srgb(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }\n" +
+            "vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" +
+            "vec2 skyUV(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.1415926); }\n" +
+            "\n" +
+            "vec3 hazeCol(vec3 wp) {\n" +
+            "  vec3 vr = normalize(wp - uCam);\n" +
+            "  float d = length(uCam - wp);\n" +
+            "  float f = 1.0 - exp(-pow(d * uFogD, 1.9));\n" +
+            "  float fwd = max(dot(vr, normalize(uSun)), 0.0);\n" +
+            "  vec3 base = uHazeC * mix(0.32, 1.0, 1.0 - uNight) * (1.0 + 1.15 * uSand);\n" +
+            "  return mix(vec3(0.0), base * (1.0 + 1.9 * pow(fwd, 5.0)), clamp(f, 0.0, 0.97));\n" +
+            "}\n" +
+            "vec3 applyHaze(vec3 col, vec3 wp) {\n" +
+            "  vec3 h = hazeCol(wp);\n" +
+            "  float k = clamp(length(h) / max(length(uHazeC) * mix(0.32, 1.0, 1.0 - uNight), 1e-4), 0.0, 1.0);\n" +
+            "  return col * (1.0 - k) + h;\n" +
+            "}\n" +
+            "\n" +
+            "// ===== ظلال متعددة الطبقات (3 cascades) =====\n" +
+            "float pcfShadow(vec3 wp, vec3 N, float layer) {\n" +
+            "  vec4 sp = uLightVP[int(layer)] * vec4(wp, 1.0);\n" +
+            "  vec3 sc = sp.xyz / sp.w;\n" +
+            "  sc = sc * 0.5 + 0.5;\n" +
+            "  if (sc.z > 1.0 || sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0) return 1.0;\n" +
+            "  float ndl = max(dot(N, normalize(uSun)), 0.0);\n" +
+            "  float bias = mix(0.0035, 0.0008, ndl) / (1.0 + layer * 0.9);\n" +
+            "  float sum = 0.0;\n" +
+            "  float texel = 1.0 / 1024.0;\n" +
+            "  for (int y = -1; y <= 1; y++) {\n" +
+            "    for (int x = -1; x <= 1; x++) {\n" +
+            "      float d = texture(uShadow, vec3(sc.xy + vec2(x, y) * texel, layer)).r;\n" +
+            "      sum += (sc.z - bias > d) ? 0.0 : 1.0;\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return sum / 9.0;\n" +
+            "}\n" +
+            "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
+            "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  float d = length(wp - uCam);\n" +
+            "  float layer = 0.0;\n" +
+            "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
+            "  else if (uCascadeSplit.w > 1.5 && d > uCascadeSplit.y) layer = 1.0;\n" +
+            "  float s = pcfShadow(wp, N, layer);\n" +
+            "  // تنعيم الانتقال بين الطبقات\n" +
+            "  float bandD = layer < 0.5 ? uCascadeSplit.x : (layer < 1.5 ? uCascadeSplit.y : 0.0);\n" +
+            "  if (layer < 1.5 && bandD > 1.0) {\n" +
+            "    float f = smoothstep(bandD * 0.82, bandD, d);\n" +
+            "    if (f > 0.001 && layer + 1.0 < uCascadeSplit.w) {\n" +
+            "      s = mix(s, pcfShadow(wp, N, layer + 1.0), f);\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return mix(1.0, s, 0.94);\n" +
+            "}\n" +
+            "\n" +
+            "// ===== إضاءة بيئية مُصفّاة مسبقاً من الـHDRI =====\n" +
+            "vec3 iblSpec(vec3 R, float rough) {\n" +
+            "  return textureLod(uIBL, R, clamp(rough * 6.0, 0.0, 6.0)).rgb;\n" +
+            "}\n" +
+            "vec3 iblDiff(vec3 N) {\n" +
+            "  // أعلى مستويات الخريطة = إشعاع منتشر تقريبي\n" +
+            "  return textureLod(uIBL, N, 7.0).rgb;\n" +
+            "}\n" +
+            "in vec3 vN; in vec3 vW; in vec3 vCol;\n" +
+            "uniform mat4 uModel;\n" +
+            "uniform mat3 uNrmM;\n" +
+            "uniform float uUnlit, uSpec;\n" +
+            "layout(location = 0) out vec4 oc;\n" +
+            "layout(location = 1) out vec4 og;\n" +
+            "void main() {\n" +
+            "  vec3 V = normalize(uCam - vW);\n" +
+            "  vec3 N = normalize(vN); if (dot(N, V) < 0.0) N = -N;\n" +
+            "  vec3 L = normalize(uSun);\n" +
+            "  float ndl = max(dot(N, L), 0.0);\n" +
+            "  if (uUnlit > 0.5) {\n" +
+            "    oc = vec4(vCol, 1.0);\n" +
+            "    og = vec4(N * 0.5 + 0.5, 4.7 / 5.0);\n" +
+            "    return;\n" +
+            "  }\n" +
+            "  float sh = sunShadow(vW, N);\n" +
+            "  vec3 alb = srgb(vCol);\n" +
+            "  vec3 lit = alb * (uSunC * ndl * sh + uSkyC * (0.45 + 0.55 * N.y) * mix(0.45, 1.0, sh));\n" +
+            "  lit += alb * iblDiff(N) * 0.28 * mix(0.3, 1.0, sh);\n" +
+            "  vec3 H = normalize(L + V);\n" +
+            "  lit += uSunC * pow(max(dot(N, H), 0.0), 42.0) * uSpec * 0.25 * ndl * sh;\n" +
+            "  lit += iblSpec(reflect(-V, N), 0.55) * uSpec * 0.25;\n" +
+            "  // صدأ/غبار خفيف على الحواجز\n" +
+            "  lit = applyHaze(lit, vW);\n" +
+            "  oc = vec4(lit, 1.0);\n" +
+            "  og = vec4(N * 0.5 + 0.5, 4.6 / 5.0);\n" +
             "}\n";
 
     static final String VS_SKY = "#version 300 es\n" +
-            "layout(location=0) in vec2 aPos;\n" +
-            "uniform mat4 uInvVP; out vec3 vDir;\n" +
-            "void main(){ vec4 p=uInvVP*vec4(aPos,1.0,1.0); vDir=p.xyz/p.w; gl_Position=vec4(aPos,0.9999,1.0); }\n";
+            "layout(location = 0) in vec2 aPos;\n" +
+            "uniform mat4 uInvVP;\n" +
+            "out vec3 vDir;\n" +
+            "void main() {\n" +
+            "  vec4 p = uInvVP * vec4(aPos, 1.0, 1.0);\n" +
+            "  vDir = p.xyz / p.w;\n" +
+            "  gl_Position = vec4(aPos, 0.9999, 1.0);\n" +
+            "}\n";
 
-    static final String FS_SKY = "#version 300 es\n" + GLSL_COMMON +
+    static final String FS_SKY = "#version 300 es\n" +
+            "precision highp float;\n" +
+            "precision highp sampler2DArray;\n" +
+            "precision highp sampler3D;\n" +
+            "precision highp samplerCube;\n" +
+            "// ===== النظام المشترك: سماء/ضباب + ظلال متعددة الطبقات + IBL =====\n" +
+            "uniform vec3 uSun;        // اتجاه الشمس (وحدة)\n" +
+            "uniform vec3 uSunC;       // لون الشمس × الشدة\n" +
+            "uniform vec3 uSkyC;       // إضاءة السماء المحيطة\n" +
+            "uniform vec3 uHazeC;      // لون الضباب الدافئ\n" +
+            "uniform vec3 uCam;\n" +
+            "uniform float uFogD;\n" +
+            "uniform float uTime;\n" +
+            "uniform float uNight;     // 0 = نهار، 1 = ليل\n" +
+            "uniform float uWet;       // 0 = جاف، 1 = مطر\n" +
+            "uniform float uSand;      // شدة العاصفة الرملية 0..1\n" +
+            "uniform float uBakeK;     // وزن الإضاءة المخبوزة (يقلّ ليلاً)\n" +
+            "uniform mat4 uLightVP[3];\n" +
+            "uniform vec4 uCascadeSplit;      // x,y,z = نهاية كل طبقة (م)، w = العدد\n" +
+            "uniform sampler2DArray uShadow;\n" +
+            "uniform samplerCube uIBL;\n" +
+            "\n" +
+            "const float PI = 3.14159265359;\n" +
+            "\n" +
+            "float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+            "float vn(vec2 p) {\n" +
+            "  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n" +
+            "  float a = hash21(i), b = hash21(i + vec2(1, 0)), c = hash21(i + vec2(0, 1)), d = hash21(i + vec2(1, 1));\n" +
+            "  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n" +
+            "}\n" +
+            "float fbm5(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * vn(p); p *= 2.03; a *= 0.5; } return s; }\n" +
+            "vec3 srgb(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }\n" +
+            "vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" +
+            "vec2 skyUV(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.1415926); }\n" +
+            "\n" +
+            "vec3 hazeCol(vec3 wp) {\n" +
+            "  vec3 vr = normalize(wp - uCam);\n" +
+            "  float d = length(uCam - wp);\n" +
+            "  float f = 1.0 - exp(-pow(d * uFogD, 1.9));\n" +
+            "  float fwd = max(dot(vr, normalize(uSun)), 0.0);\n" +
+            "  vec3 base = uHazeC * mix(0.32, 1.0, 1.0 - uNight) * (1.0 + 1.15 * uSand);\n" +
+            "  return mix(vec3(0.0), base * (1.0 + 1.9 * pow(fwd, 5.0)), clamp(f, 0.0, 0.97));\n" +
+            "}\n" +
+            "vec3 applyHaze(vec3 col, vec3 wp) {\n" +
+            "  vec3 h = hazeCol(wp);\n" +
+            "  float k = clamp(length(h) / max(length(uHazeC) * mix(0.32, 1.0, 1.0 - uNight), 1e-4), 0.0, 1.0);\n" +
+            "  return col * (1.0 - k) + h;\n" +
+            "}\n" +
+            "\n" +
+            "// ===== ظلال متعددة الطبقات (3 cascades) =====\n" +
+            "float pcfShadow(vec3 wp, vec3 N, float layer) {\n" +
+            "  vec4 sp = uLightVP[int(layer)] * vec4(wp, 1.0);\n" +
+            "  vec3 sc = sp.xyz / sp.w;\n" +
+            "  sc = sc * 0.5 + 0.5;\n" +
+            "  if (sc.z > 1.0 || sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0) return 1.0;\n" +
+            "  float ndl = max(dot(N, normalize(uSun)), 0.0);\n" +
+            "  float bias = mix(0.0035, 0.0008, ndl) / (1.0 + layer * 0.9);\n" +
+            "  float sum = 0.0;\n" +
+            "  float texel = 1.0 / 1024.0;\n" +
+            "  for (int y = -1; y <= 1; y++) {\n" +
+            "    for (int x = -1; x <= 1; x++) {\n" +
+            "      float d = texture(uShadow, vec3(sc.xy + vec2(x, y) * texel, layer)).r;\n" +
+            "      sum += (sc.z - bias > d) ? 0.0 : 1.0;\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return sum / 9.0;\n" +
+            "}\n" +
+            "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
+            "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  float d = length(wp - uCam);\n" +
+            "  float layer = 0.0;\n" +
+            "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
+            "  else if (uCascadeSplit.w > 1.5 && d > uCascadeSplit.y) layer = 1.0;\n" +
+            "  float s = pcfShadow(wp, N, layer);\n" +
+            "  // تنعيم الانتقال بين الطبقات\n" +
+            "  float bandD = layer < 0.5 ? uCascadeSplit.x : (layer < 1.5 ? uCascadeSplit.y : 0.0);\n" +
+            "  if (layer < 1.5 && bandD > 1.0) {\n" +
+            "    float f = smoothstep(bandD * 0.82, bandD, d);\n" +
+            "    if (f > 0.001 && layer + 1.0 < uCascadeSplit.w) {\n" +
+            "      s = mix(s, pcfShadow(wp, N, layer + 1.0), f);\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return mix(1.0, s, 0.94);\n" +
+            "}\n" +
+            "\n" +
+            "// ===== إضاءة بيئية مُصفّاة مسبقاً من الـHDRI =====\n" +
+            "vec3 iblSpec(vec3 R, float rough) {\n" +
+            "  return textureLod(uIBL, R, clamp(rough * 6.0, 0.0, 6.0)).rgb;\n" +
+            "}\n" +
+            "vec3 iblDiff(vec3 N) {\n" +
+            "  // أعلى مستويات الخريطة = إشعاع منتشر تقريبي\n" +
+            "  return textureLod(uIBL, N, 7.0).rgb;\n" +
+            "}\n" +
             "in vec3 vDir;\n" +
             "uniform sampler2D uSky;\n" +
             "out vec4 oc;\n" +
-            "void main(){\n" +
-            "  vec3 d=normalize(vDir);\n" +
-            "  vec3 L=normalize(uSun);\n" +
-            "  vec3 c=srgb(texture(uSky,skyUV(d)).rgb)*1.55;\n" +
-            "  float s=max(dot(d,L),0.0);\n" +
-            "  c+=uSunC*pow(s,2200.0)*26.0;                       // قرص الشمس (HDR → بلوم)\n" +
-            "  c+=uSunC*pow(s,42.0)*0.62;                         // هالة حول الشمس\n" +
-            "  c+=uSunC*pow(s,6.0)*0.10;\n" +
-            "  c+=uHazeC*exp(-max(d.y,0.0)*7.0)*0.55;             // ضباب الأفق\n" +
-            "  c=mix(c,uHazeC*1.1,clamp(-d.y*3.0,0.0,0.85));      // تحت الأفق\n" +
-            "  oc=vec4(c,1.0);\n" +
+            "void main() {\n" +
+            "  vec3 d = normalize(vDir);\n" +
+            "  vec3 L = normalize(uSun);\n" +
+            "  vec3 c = srgb(texture(uSky, skyUV(d)).rgb) * mix(1.55, 0.30, uNight);\n" +
+            "  // ليل: تحويل تدريجي إلى سماء داكنة + نجوم\n" +
+            "  vec3 nightSky = vec3(0.010, 0.016, 0.040) * (0.6 + 0.8 * clamp(d.y, 0.0, 1.0));\n" +
+            "  float starMask = smoothstep(0.9955, 1.0, vn(d.xz * 420.0 + d.y * 90.0)) * smoothstep(0.0, 0.25, d.y);\n" +
+            "  nightSky += vec3(0.9, 0.95, 1.0) * starMask * 2.4 * uNight;\n" +
+            "  c = mix(c, nightSky, uNight * 0.92);\n" +
+            "\n" +
+            "  float s = max(dot(d, L), 0.0);\n" +
+            "  c += uSunC * pow(s, 2200.0) * 26.0;\n" +
+            "  c += uSunC * pow(s, 42.0) * 0.62;\n" +
+            "  c += uSunC * pow(s, 6.0) * 0.10;\n" +
+            "  // القمر مقابل الشمس ليلاً\n" +
+            "  vec3 moonDir = normalize(vec3(-uSun.x, max(uSun.y, 0.22), -uSun.z));\n" +
+            "  float ms = max(dot(d, moonDir), 0.0);\n" +
+            "  c += vec3(0.55, 0.65, 0.95) * (pow(ms, 3000.0) * 3.2 + pow(ms, 60.0) * 0.10) * uNight;\n" +
+            "  // ضباب الأفق + عاصفة رملية\n" +
+            "  vec3 hazeSky = uHazeC * mix(0.32, 1.0, 1.0 - uNight) * (1.0 + 1.6 * uSand);\n" +
+            "  c += hazeSky * exp(-max(d.y, 0.0) * 7.0) * 0.55;\n" +
+            "  c = mix(c, srgb(texture(uSky, skyUV(vec3(d.x, 0.02, d.z))).rgb) * mix(0.55, 0.20, uNight),\n" +
+            "          clamp(-d.y * 3.0, 0.0, 0.85));\n" +
+            "  c = mix(c, hazeSky * 1.25, uSand * 0.55 * smoothstep(0.35, 0.0, d.y));\n" +
+            "  oc = vec4(c, 1.0);\n" +
             "}\n";
 
     static final String VS_TERR = "#version 300 es\n" +
-            "layout(location=0) in vec3 aPos;\n" +
-            "layout(location=1) in vec3 aNrm;\n" +
-            "layout(location=2) in float aShade;\n" +
-            "layout(location=3) in vec2 aUV;\n" +
-            "uniform mat4 uProj,uView;\n" +
-            "out vec3 vN,vW; out float vSh; out vec2 vUV;\n" +
-            "void main(){ vW=aPos; vN=aNrm; vSh=aShade; vUV=aUV;\n" +
-            "  gl_Position=uProj*uView*vec4(aPos,1.0); }\n";
+            "layout(location = 0) in vec3 aPos;\n" +
+            "layout(location = 1) in vec3 aNrm;\n" +
+            "layout(location = 2) in float aShade;\n" +
+            "layout(location = 3) in vec2 aUV;\n" +
+            "uniform mat4 uProj, uView;\n" +
+            "out vec3 vN; out vec3 vW; out vec2 vUV; out float vSh;\n" +
+            "void main() {\n" +
+            "  vec4 w = vec4(aPos, 1.0);\n" +
+            "  vW = w.xyz; vN = aNrm; vUV = aUV; vSh = aShade;\n" +
+            "  gl_Position = uProj * uView * w;\n" +
+            "}\n";
 
-    static final String FS_TERR = "#version 300 es\n" + GLSL_COMMON +
-            "in vec3 vN,vW; in float vSh; in vec2 vUV;\n" +
-            "uniform float uMode;\n" +
-            "uniform sampler2D uTA,uTB,uTC,uTD,uTE,uTF,uTG,uTH;\n" +
-            "out vec4 oc;\n" +
-            "mat3 cotFrame(vec3 N,vec3 p,vec2 uv){\n" +
-            "  vec3 dp1=dFdx(p),dp2=dFdy(p); vec2 du1=dFdx(uv),du2=dFdy(uv);\n" +
-            "  vec3 dp2p=cross(dp2,N),dp1p=cross(N,dp1);\n" +
-            "  vec3 T=dp2p*du1.x+dp1p*du2.x, B=dp2p*du1.y+dp1p*du2.y;\n" +
-            "  float inv=max(dot(T,T),dot(B,B)); inv=inversesqrt(max(inv,1e-8));\n" +
-            "  return mat3(T*inv,B*inv,N);\n" +
+    static final String FS_TERR = "#version 300 es\n" +
+            "precision highp float;\n" +
+            "precision highp sampler2DArray;\n" +
+            "precision highp sampler3D;\n" +
+            "precision highp samplerCube;\n" +
+            "// ===== النظام المشترك: سماء/ضباب + ظلال متعددة الطبقات + IBL =====\n" +
+            "uniform vec3 uSun;        // اتجاه الشمس (وحدة)\n" +
+            "uniform vec3 uSunC;       // لون الشمس × الشدة\n" +
+            "uniform vec3 uSkyC;       // إضاءة السماء المحيطة\n" +
+            "uniform vec3 uHazeC;      // لون الضباب الدافئ\n" +
+            "uniform vec3 uCam;\n" +
+            "uniform float uFogD;\n" +
+            "uniform float uTime;\n" +
+            "uniform float uNight;     // 0 = نهار، 1 = ليل\n" +
+            "uniform float uWet;       // 0 = جاف، 1 = مطر\n" +
+            "uniform float uSand;      // شدة العاصفة الرملية 0..1\n" +
+            "uniform float uBakeK;     // وزن الإضاءة المخبوزة (يقلّ ليلاً)\n" +
+            "uniform mat4 uLightVP[3];\n" +
+            "uniform vec4 uCascadeSplit;      // x,y,z = نهاية كل طبقة (م)، w = العدد\n" +
+            "uniform sampler2DArray uShadow;\n" +
+            "uniform samplerCube uIBL;\n" +
+            "\n" +
+            "const float PI = 3.14159265359;\n" +
+            "\n" +
+            "float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+            "float vn(vec2 p) {\n" +
+            "  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n" +
+            "  float a = hash21(i), b = hash21(i + vec2(1, 0)), c = hash21(i + vec2(0, 1)), d = hash21(i + vec2(1, 1));\n" +
+            "  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n" +
             "}\n" +
-            "void main(){\n" +
-            "  vec3 V=normalize(uCam-vW);\n" +
-            "  vec3 N=normalize(vN); if(dot(N,V)<0.0) N=-N;\n" +
-            "  vec3 L=normalize(uSun);\n" +
-            "  float dist=length(uCam-vW);\n" +
-            "  vec3 alb; vec3 nmp; float gloss; float nstr; vec2 tuv;\n" +
-            "  if(uMode>0.5){\n" +
-            "    tuv=vUV;\n" +
-            "    alb=srgb(texture(uTE,tuv).rgb);\n" +
-            "    nmp=texture(uTF,tuv*vec2(2.0,2.0)).rgb*2.0-1.0;\n" +
-            "    gloss=0.40; nstr=0.50;\n" +
-            "  } else {\n" +
-            "    tuv=vUV*0.040;\n" +
-            "    float slope=1.0-clamp(N.y,0.0,1.0);\n" +
-            "    float hgt=vW.y;\n" +
-            "    vec3 sandA=srgb(texture(uTG,tuv*0.85).rgb);\n" +
-            "    vec3 sandB=srgb(texture(uTG,tuv*2.70+vec2(0.37,0.19)).rgb);\n" +
-            "    vec3 sandC=mix(sandA,sandB,0.42)*vec3(1.34,1.20,0.99);\n" +
-            "    vec3 gnd=srgb(texture(uTA,tuv*1.45).rgb)*vec3(1.04,0.95,0.80);\n" +
-            "    vec3 bw=pow(abs(N),vec3(4.0)); bw/=max(bw.x+bw.y+bw.z,1e-4);\n" +
-            "    vec2 ux=vW.zy*0.085, uy=vW.xz*0.085, uz=vW.xy*0.085;\n" +
-            "    vec3 rA=srgb(texture(uTC,ux).rgb)*bw.x+srgb(texture(uTC,uy).rgb)*bw.y+srgb(texture(uTC,uz).rgb)*bw.z;\n" +
-            "    vec3 rN1=texture(uTD,ux).rgb*2.0-1.0, rN2=texture(uTD,uy).rgb*2.0-1.0, rN3=texture(uTD,uz).rgb*2.0-1.0;\n" +
-            "    float band=fbm5(vec2(hgt*0.26,(vW.x+vW.z)*0.0030));\n" +
-            "    float band2=fbm5(vec2(hgt*1.15,(vW.z-vW.x)*0.010));\n" +
-            "    vec3 rockTint=mix(vec3(1.14,0.83,0.63),vec3(0.99,0.88,0.78),smoothstep(0.18,0.82,band));\n" +
-            "    rockTint=mix(rockTint,vec3(1.16,0.72,0.48),smoothstep(0.55,0.95,band)*0.35);\n" +
-            "    vec3 rockW2=rockTint*(0.80+0.34*smoothstep(0.25,0.75,band2))*(0.90+0.20*band);\n" +
-            "    vec3 rock=rA*rockW2*vec3(0.98,0.94,0.92);\n" +
-            "    float rockW=smoothstep(0.26,0.62,slope);\n" +
-            "    rockW=clamp(rockW+smoothstep(60.0,150.0,hgt)*0.35,0.0,1.0);\n" +
-            "    alb=mix(mix(sandC,gnd,smoothstep(7.0,34.0,hgt)*0.45),rock,rockW);\n" +
-            "    float wet=smoothstep(1.6,0.05,hgt);\n" +
-            "    alb*=mix(1.0,0.58,wet);\n" +
-            "    alb=mix(alb,sandC*vec3(0.80,0.78,0.76),smoothstep(1.1,0.25,hgt)*0.70);\n" +
-            "    nmp=mix(mix(texture(uTH,tuv).rgb,texture(uTB,tuv).rgb,0.35)*2.0-1.0,\n" +
-            "            (rN1*bw.x+rN2*bw.y+rN3*bw.z),rockW);\n" +
-            "    gloss=mix(0.08,0.30,wet); nstr=0.90;\n" +
+            "float fbm5(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * vn(p); p *= 2.03; a *= 0.5; } return s; }\n" +
+            "vec3 srgb(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }\n" +
+            "vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" +
+            "vec2 skyUV(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.1415926); }\n" +
+            "\n" +
+            "vec3 hazeCol(vec3 wp) {\n" +
+            "  vec3 vr = normalize(wp - uCam);\n" +
+            "  float d = length(uCam - wp);\n" +
+            "  float f = 1.0 - exp(-pow(d * uFogD, 1.9));\n" +
+            "  float fwd = max(dot(vr, normalize(uSun)), 0.0);\n" +
+            "  vec3 base = uHazeC * mix(0.32, 1.0, 1.0 - uNight) * (1.0 + 1.15 * uSand);\n" +
+            "  return mix(vec3(0.0), base * (1.0 + 1.9 * pow(fwd, 5.0)), clamp(f, 0.0, 0.97));\n" +
+            "}\n" +
+            "vec3 applyHaze(vec3 col, vec3 wp) {\n" +
+            "  vec3 h = hazeCol(wp);\n" +
+            "  float k = clamp(length(h) / max(length(uHazeC) * mix(0.32, 1.0, 1.0 - uNight), 1e-4), 0.0, 1.0);\n" +
+            "  return col * (1.0 - k) + h;\n" +
+            "}\n" +
+            "\n" +
+            "// ===== ظلال متعددة الطبقات (3 cascades) =====\n" +
+            "float pcfShadow(vec3 wp, vec3 N, float layer) {\n" +
+            "  vec4 sp = uLightVP[int(layer)] * vec4(wp, 1.0);\n" +
+            "  vec3 sc = sp.xyz / sp.w;\n" +
+            "  sc = sc * 0.5 + 0.5;\n" +
+            "  if (sc.z > 1.0 || sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0) return 1.0;\n" +
+            "  float ndl = max(dot(N, normalize(uSun)), 0.0);\n" +
+            "  float bias = mix(0.0035, 0.0008, ndl) / (1.0 + layer * 0.9);\n" +
+            "  float sum = 0.0;\n" +
+            "  float texel = 1.0 / 1024.0;\n" +
+            "  for (int y = -1; y <= 1; y++) {\n" +
+            "    for (int x = -1; x <= 1; x++) {\n" +
+            "      float d = texture(uShadow, vec3(sc.xy + vec2(x, y) * texel, layer)).r;\n" +
+            "      sum += (sc.z - bias > d) ? 0.0 : 1.0;\n" +
+            "    }\n" +
             "  }\n" +
-            "  float fade=clamp(1.0-dist/210.0,0.0,1.0);\n" +
-            "  mat3 tf=cotFrame(N,vW,tuv*7.0);\n" +
-            "  vec3 Nm=normalize(tf*vec3(nmp.xy*nstr*mix(0.20,1.0,fade),max(nmp.z,0.30)));\n" +
-            "  if(!gl_FrontFacing) Nm=-Nm;\n" +
-            "  float ndl=max(dot(Nm,L),0.0);\n" +
-            "  float sh=clamp(vSh,0.0,1.0);\n" +
-            "  if(uMode>0.5) sh=max(sh,0.90);\n" +
-            "  vec3 sunTint=uSunC*ndl*sh;\n" +
-            "  vec3 skyTint=uSkyC*(0.45+0.55*clamp(Nm.y,0.0,1.0))*mix(0.55,1.0,sh);\n" +
-            "  vec3 col=alb*(sunTint+skyTint);\n" +
-            "  vec3 H=normalize(L+V);\n" +
-            "  float sp=pow(max(dot(Nm,H),0.0),mix(14.0,260.0,gloss));\n" +
-            "  col+=uSunC*sp*(uMode>0.5?0.30:0.10)*ndl*sh;\n" +
-            "  col=applyHaze(col,vW);\n" +
-            "  oc=vec4(col,1.0);\n" +
+            "  return sum / 9.0;\n" +
+            "}\n" +
+            "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
+            "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  float d = length(wp - uCam);\n" +
+            "  float layer = 0.0;\n" +
+            "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
+            "  else if (uCascadeSplit.w > 1.5 && d > uCascadeSplit.y) layer = 1.0;\n" +
+            "  float s = pcfShadow(wp, N, layer);\n" +
+            "  // تنعيم الانتقال بين الطبقات\n" +
+            "  float bandD = layer < 0.5 ? uCascadeSplit.x : (layer < 1.5 ? uCascadeSplit.y : 0.0);\n" +
+            "  if (layer < 1.5 && bandD > 1.0) {\n" +
+            "    float f = smoothstep(bandD * 0.82, bandD, d);\n" +
+            "    if (f > 0.001 && layer + 1.0 < uCascadeSplit.w) {\n" +
+            "      s = mix(s, pcfShadow(wp, N, layer + 1.0), f);\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return mix(1.0, s, 0.94);\n" +
+            "}\n" +
+            "\n" +
+            "// ===== إضاءة بيئية مُصفّاة مسبقاً من الـHDRI =====\n" +
+            "vec3 iblSpec(vec3 R, float rough) {\n" +
+            "  return textureLod(uIBL, R, clamp(rough * 6.0, 0.0, 6.0)).rgb;\n" +
+            "}\n" +
+            "vec3 iblDiff(vec3 N) {\n" +
+            "  // أعلى مستويات الخريطة = إشعاع منتشر تقريبي\n" +
+            "  return textureLod(uIBL, N, 7.0).rgb;\n" +
+            "}\n" +
+            "in vec3 vN; in vec3 vW; in vec2 vUV; in float vSh;\n" +
+            "uniform float uMode;\n" +
+            "uniform sampler2D uTA, uTB, uTC, uTD, uTE, uTF, uTG, uTH;\n" +
+            "layout(location = 0) out vec4 oc;\n" +
+            "layout(location = 1) out vec4 og;\n" +
+            "\n" +
+            "mat3 cotFrame(vec3 N, vec3 p, vec2 uv) {\n" +
+            "  vec3 dp1 = dFdx(p), dp2 = dFdy(p); vec2 du1 = dFdx(uv), du2 = dFdy(uv);\n" +
+            "  vec3 dp2p = cross(dp2, N), dp1p = cross(N, dp1);\n" +
+            "  vec3 T = dp2p * du1.x + dp1p * du2.x, B = dp2p * du1.y + dp1p * du2.y;\n" +
+            "  float inv = inversesqrt(max(max(dot(T, T), dot(B, B)), 1e-8));\n" +
+            "  return mat3(T * inv, B * inv, N);\n" +
+            "}\n" +
+            "\n" +
+            "void main() {\n" +
+            "  vec3 V = normalize(uCam - vW);\n" +
+            "  vec3 N = normalize(vN); if (dot(N, V) < 0.0) N = -N;\n" +
+            "  vec3 L = normalize(uSun);\n" +
+            "  float dist = length(uCam - vW);\n" +
+            "  vec3 alb; vec3 nmp; float gloss; float nstr; vec2 tuv; float matID;\n" +
+            "  float wetK = uWet;\n" +
+            "\n" +
+            "  if (uMode > 0.5) {                              // ===== الأسفلت\n" +
+            "    tuv = vUV;\n" +
+            "    alb = srgb(texture(uTE, tuv).rgb);\n" +
+            "    nmp = texture(uTF, tuv * vec2(2.0, 2.0)).rgb * 2.0 - 1.0;\n" +
+            "    gloss = mix(0.42, 0.78, wetK); nstr = mix(0.50, 0.30, wetK);\n" +
+            "    matID = 1.0;\n" +
+            "    alb *= mix(1.0, 0.62, wetK);\n" +
+            "  } else {                                        // ===== صحراء / شاطئ\n" +
+            "    tuv = vUV * 0.040;\n" +
+            "    float slope = 1.0 - clamp(N.y, 0.0, 1.0);\n" +
+            "    float hgt = vW.y;\n" +
+            "    vec3 sandA = srgb(texture(uTG, tuv * 0.85).rgb);\n" +
+            "    vec3 sandB = srgb(texture(uTG, tuv * 2.70 + vec2(0.37, 0.19)).rgb);\n" +
+            "    vec3 sandC = mix(sandA, sandB, 0.42) * vec3(1.34, 1.20, 0.99);\n" +
+            "    vec3 gnd = srgb(texture(uTA, tuv * 1.45).rgb) * vec3(1.04, 0.95, 0.80);\n" +
+            "    vec3 bw = pow(abs(N), vec3(4.0)); bw /= max(bw.x + bw.y + bw.z, 1e-4);\n" +
+            "    vec2 ux = vW.zy * 0.085, uy = vW.xz * 0.085, uz = vW.xy * 0.085;\n" +
+            "    vec3 rA = srgb(texture(uTC, ux).rgb) * bw.x + srgb(texture(uTC, uy).rgb) * bw.y + srgb(texture(uTC, uz).rgb) * bw.z;\n" +
+            "    vec3 rN1 = texture(uTD, ux).rgb * 2.0 - 1.0, rN2 = texture(uTD, uy).rgb * 2.0 - 1.0, rN3 = texture(uTD, uz).rgb * 2.0 - 1.0;\n" +
+            "    float band = fbm5(vec2(hgt * 0.26, (vW.x + vW.z) * 0.0030));\n" +
+            "    float band2 = fbm5(vec2(hgt * 1.15, (vW.z - vW.x) * 0.010));\n" +
+            "    vec3 rockTint = mix(vec3(1.14, 0.83, 0.63), vec3(0.99, 0.88, 0.78), smoothstep(0.18, 0.82, band));\n" +
+            "    rockTint = mix(rockTint, vec3(1.16, 0.72, 0.48), smoothstep(0.55, 0.95, band) * 0.35);\n" +
+            "    vec3 rockW2 = rockTint * (0.80 + 0.34 * smoothstep(0.25, 0.75, band2)) * (0.90 + 0.20 * band);\n" +
+            "    vec3 rock = rA * rockW2 * vec3(0.98, 0.94, 0.92);\n" +
+            "    float rockW = smoothstep(0.26, 0.62, slope);\n" +
+            "    rockW = clamp(rockW + smoothstep(60.0, 150.0, hgt) * 0.35, 0.0, 1.0);\n" +
+            "    alb = mix(mix(sandC, gnd, smoothstep(7.0, 34.0, hgt) * 0.45), rock, rockW);\n" +
+            "    float beach = smoothstep(1.6, 0.05, hgt);\n" +
+            "    float wet = smoothstep(1.6, 0.05, hgt) * 0.75 + wetK * 0.55 * (1.0 - rockW);\n" +
+            "    wet = clamp(wet, 0.0, 1.0);\n" +
+            "    alb *= mix(1.0, 0.58, wet);\n" +
+            "    alb = mix(alb, sandC * vec3(0.80, 0.78, 0.76), beach * 0.70);\n" +
+            "    nmp = mix(mix(texture(uTH, tuv).rgb, texture(uTB, tuv).rgb, 0.35) * 2.0 - 1.0,\n" +
+            "              (rN1 * bw.x + rN2 * bw.y + rN3 * bw.z), rockW);\n" +
+            "    gloss = mix(mix(0.08, 0.30, beach), 0.62, wet);\n" +
+            "    nstr = mix(0.90, 0.45, wet);\n" +
+            "    matID = rockW > 0.5 ? 2.0 : 3.0;\n" +
+            "  }\n" +
+            "\n" +
+            "  float fade = clamp(1.0 - dist / 210.0, 0.0, 1.0);\n" +
+            "  mat3 tf = cotFrame(N, vW, tuv * 7.0);\n" +
+            "  vec3 Nm = normalize(tf * vec3(nmp.xy * nstr * mix(0.20, 1.0, fade), max(nmp.z, 0.30)));\n" +
+            "  if (!gl_FrontFacing) Nm = -Nm;\n" +
+            "\n" +
+            "  float ndl = max(dot(Nm, L), 0.0);\n" +
+            "  float sh = clamp(vSh, 0.0, 1.0);\n" +
+            "  sh = mix(1.0, sh, uBakeK);\n" +
+            "  if (uMode > 0.5) sh = max(sh, 0.90);\n" +
+            "  sh *= sunShadow(vW, Nm);\n" +
+            "\n" +
+            "  vec3 sunTint = uSunC * ndl * sh;\n" +
+            "  vec3 skyTint = uSkyC * (0.45 + 0.55 * clamp(Nm.y, 0.0, 1.0)) * mix(0.55, 1.0, sh);\n" +
+            "  // إضاءة بيئية مُصفّاة من الـHDRI (تتناسب مع لون/سطوع السماء الحقيقي)\n" +
+            "  skyTint += iblDiff(Nm) * 0.30 * mix(0.35, 1.0, sh);\n" +
+            "  vec3 col = alb * (sunTint + skyTint);\n" +
+            "  vec3 H = normalize(L + V);\n" +
+            "  float sp = pow(max(dot(Nm, H), 0.0), mix(14.0, 320.0, gloss));\n" +
+            "  col += uSunC * sp * (uMode > 0.5 ? 0.55 : 0.10) * ndl * sh;\n" +
+            "  col += iblSpec(reflect(-V, Nm), max(1.0 - gloss, 0.42)) * (uMode > 0.5 ? 0.22 + wetK * 0.45 : 0.035 + wetK * 0.10);\n" +
+            "  col = applyHaze(col, vW);\n" +
+            "  og = vec4(Nm * 0.5 + 0.5, (matID + clamp(1.0 - gloss, 0.0, 0.999)) / 5.0);\n" +
+            "  oc = vec4(col, 1.0);\n" +
             "}\n";
 
     static final String VS_CAR = "#version 300 es\n" +
-            "layout(location=0) in vec3 aPos;\n" +
-            "layout(location=1) in vec3 aNrm;\n" +
-            "layout(location=2) in vec2 aUV;\n" +
-            "uniform mat4 uProj,uView,uModel; uniform mat3 uNrmM;\n" +
+            "layout(location = 0) in vec3 aPos;\n" +
+            "layout(location = 1) in vec3 aNrm;\n" +
+            "layout(location = 2) in vec2 aUV;\n" +
+            "uniform mat4 uProj, uView, uModel;\n" +
+            "uniform mat3 uNrmM;\n" +
             "out vec3 vN; out vec3 vW; out vec2 vUV;\n" +
-            "void main(){ vec4 w=uModel*vec4(aPos,1.0); vW=w.xyz; vN=uNrmM*aNrm; vUV=aUV;\n" +
-            "  gl_Position=uProj*uView*w; }\n";
+            "void main() {\n" +
+            "  vec4 w = uModel * vec4(aPos, 1.0);\n" +
+            "  vW = w.xyz; vN = uNrmM * aNrm; vUV = aUV;\n" +
+            "  gl_Position = uProj * uView * w;\n" +
+            "}\n";
 
-    static final String FS_CAR = "#version 300 es\n" + GLSL_COMMON +
+    static final String FS_CAR = "#version 300 es\n" +
+            "precision highp float;\n" +
+            "precision highp sampler2DArray;\n" +
+            "precision highp sampler3D;\n" +
+            "precision highp samplerCube;\n" +
+            "// ===== النظام المشترك: سماء/ضباب + ظلال متعددة الطبقات + IBL =====\n" +
+            "uniform vec3 uSun;        // اتجاه الشمس (وحدة)\n" +
+            "uniform vec3 uSunC;       // لون الشمس × الشدة\n" +
+            "uniform vec3 uSkyC;       // إضاءة السماء المحيطة\n" +
+            "uniform vec3 uHazeC;      // لون الضباب الدافئ\n" +
+            "uniform vec3 uCam;\n" +
+            "uniform float uFogD;\n" +
+            "uniform float uTime;\n" +
+            "uniform float uNight;     // 0 = نهار، 1 = ليل\n" +
+            "uniform float uWet;       // 0 = جاف، 1 = مطر\n" +
+            "uniform float uSand;      // شدة العاصفة الرملية 0..1\n" +
+            "uniform float uBakeK;     // وزن الإضاءة المخبوزة (يقلّ ليلاً)\n" +
+            "uniform mat4 uLightVP[3];\n" +
+            "uniform vec4 uCascadeSplit;      // x,y,z = نهاية كل طبقة (م)، w = العدد\n" +
+            "uniform sampler2DArray uShadow;\n" +
+            "uniform samplerCube uIBL;\n" +
+            "\n" +
+            "const float PI = 3.14159265359;\n" +
+            "\n" +
+            "float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+            "float vn(vec2 p) {\n" +
+            "  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n" +
+            "  float a = hash21(i), b = hash21(i + vec2(1, 0)), c = hash21(i + vec2(0, 1)), d = hash21(i + vec2(1, 1));\n" +
+            "  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n" +
+            "}\n" +
+            "float fbm5(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * vn(p); p *= 2.03; a *= 0.5; } return s; }\n" +
+            "vec3 srgb(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }\n" +
+            "vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" +
+            "vec2 skyUV(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.1415926); }\n" +
+            "\n" +
+            "vec3 hazeCol(vec3 wp) {\n" +
+            "  vec3 vr = normalize(wp - uCam);\n" +
+            "  float d = length(uCam - wp);\n" +
+            "  float f = 1.0 - exp(-pow(d * uFogD, 1.9));\n" +
+            "  float fwd = max(dot(vr, normalize(uSun)), 0.0);\n" +
+            "  vec3 base = uHazeC * mix(0.32, 1.0, 1.0 - uNight) * (1.0 + 1.15 * uSand);\n" +
+            "  return mix(vec3(0.0), base * (1.0 + 1.9 * pow(fwd, 5.0)), clamp(f, 0.0, 0.97));\n" +
+            "}\n" +
+            "vec3 applyHaze(vec3 col, vec3 wp) {\n" +
+            "  vec3 h = hazeCol(wp);\n" +
+            "  float k = clamp(length(h) / max(length(uHazeC) * mix(0.32, 1.0, 1.0 - uNight), 1e-4), 0.0, 1.0);\n" +
+            "  return col * (1.0 - k) + h;\n" +
+            "}\n" +
+            "\n" +
+            "// ===== ظلال متعددة الطبقات (3 cascades) =====\n" +
+            "float pcfShadow(vec3 wp, vec3 N, float layer) {\n" +
+            "  vec4 sp = uLightVP[int(layer)] * vec4(wp, 1.0);\n" +
+            "  vec3 sc = sp.xyz / sp.w;\n" +
+            "  sc = sc * 0.5 + 0.5;\n" +
+            "  if (sc.z > 1.0 || sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0) return 1.0;\n" +
+            "  float ndl = max(dot(N, normalize(uSun)), 0.0);\n" +
+            "  float bias = mix(0.0035, 0.0008, ndl) / (1.0 + layer * 0.9);\n" +
+            "  float sum = 0.0;\n" +
+            "  float texel = 1.0 / 1024.0;\n" +
+            "  for (int y = -1; y <= 1; y++) {\n" +
+            "    for (int x = -1; x <= 1; x++) {\n" +
+            "      float d = texture(uShadow, vec3(sc.xy + vec2(x, y) * texel, layer)).r;\n" +
+            "      sum += (sc.z - bias > d) ? 0.0 : 1.0;\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return sum / 9.0;\n" +
+            "}\n" +
+            "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
+            "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  float d = length(wp - uCam);\n" +
+            "  float layer = 0.0;\n" +
+            "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
+            "  else if (uCascadeSplit.w > 1.5 && d > uCascadeSplit.y) layer = 1.0;\n" +
+            "  float s = pcfShadow(wp, N, layer);\n" +
+            "  // تنعيم الانتقال بين الطبقات\n" +
+            "  float bandD = layer < 0.5 ? uCascadeSplit.x : (layer < 1.5 ? uCascadeSplit.y : 0.0);\n" +
+            "  if (layer < 1.5 && bandD > 1.0) {\n" +
+            "    float f = smoothstep(bandD * 0.82, bandD, d);\n" +
+            "    if (f > 0.001 && layer + 1.0 < uCascadeSplit.w) {\n" +
+            "      s = mix(s, pcfShadow(wp, N, layer + 1.0), f);\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return mix(1.0, s, 0.94);\n" +
+            "}\n" +
+            "\n" +
+            "// ===== إضاءة بيئية مُصفّاة مسبقاً من الـHDRI =====\n" +
+            "vec3 iblSpec(vec3 R, float rough) {\n" +
+            "  return textureLod(uIBL, R, clamp(rough * 6.0, 0.0, 6.0)).rgb;\n" +
+            "}\n" +
+            "vec3 iblDiff(vec3 N) {\n" +
+            "  // أعلى مستويات الخريطة = إشعاع منتشر تقريبي\n" +
+            "  return textureLod(uIBL, N, 7.0).rgb;\n" +
+            "}\n" +
             "in vec3 vN; in vec3 vW; in vec2 vUV;\n" +
-            "uniform vec4 uBase; uniform sampler2D uTex; uniform sampler2D uSky;\n" +
+            "uniform vec4 uBase;\n" +
+            "uniform sampler2D uTex;\n" +
             "uniform vec4 uPaint;\n" +
             "uniform vec3 uEmis;\n" +
-            "uniform float uMetal,uRough,uAlpha,uCutoff,uHasTex,uPaintOn,uClear,uEmisK;\n" +
-            "out vec4 oc;\n" +
-            "void main(){\n" +
-            "  vec4 texel = uHasTex>0.5 ? texture(uTex,vUV) : vec4(1.0);\n" +
-            "  vec4 base = uBase*texel;\n" +
+            "uniform float uMetal, uRough, uAlpha, uCutoff, uHasTex, uPaintOn, uClear, uEmisK, uEnvK;\n" +
+            "uniform float uDirt;      // 0 = نظيف، 1 = غبار الصحراء\n" +
+            "layout(location = 0) out vec4 oc;\n" +
+            "layout(location = 1) out vec4 og;\n" +
+            "\n" +
+            "void main() {\n" +
+            "  vec4 texel = uHasTex > 0.5 ? texture(uTex, vUV) : vec4(1.0);\n" +
+            "  vec4 base = uBase * texel;\n" +
             "  vec3 alb = srgb(base.rgb);\n" +
-            "  float metal = clamp(uMetal,0.0,1.0);\n" +
-            "  if(uPaintOn>0.5){ alb = uPaint.rgb; metal = uPaint.a; }\n" +
-            "  float rough = clamp(uRough,0.055,1.0);\n" +
-            "  vec3 N=normalize(vN); vec3 V=normalize(uCam-vW); if(dot(N,V)<0.0) N=-N;\n" +
-            "  vec3 L=normalize(uSun); vec3 H=normalize(L+V);\n" +
-            "  float ndl=max(dot(N,L),0.0), ndv=max(dot(N,V),0.0), ndh=max(dot(N,H),0.0);\n" +
-            "  float a=max(rough*rough,0.0025);\n" +
-            "  float a2=a*a;\n" +
-            "  float D=a2/(PI*pow(ndh*ndh*(a2-1.0)+1.0,2.0));\n" +
-            "  float G=0.25/max(ndv*ndl,0.02);\n" +
-            "  vec3 F0=mix(vec3(0.042),alb,metal);\n" +
-            "  vec3 F=F0+(vec3(1.0)-F0)*pow(1.0-max(dot(V,H),0.0),5.0);\n" +
-            "  vec3 spec=uSunC*D*G*F*ndl*0.85;\n" +
-            "  float fres=pow(1.0-ndv,5.0);\n" +
-            "  vec3 R=reflect(-V,N);\n" +
-            "  vec3 env=srgb(textureLod(uSky,skyUV(R),rough*5.5+0.6).rgb)*1.45;\n" +
-            "  vec3 diff=alb*(1.0-metal);\n" +
-            "  vec3 col=diff*(uSunC*ndl*0.92+uSkyC*(0.42+0.58*N.y)*0.95);\n" +
-            "  col+=env*(F0+(vec3(1.0)-F0)*fres)*(1.0-rough*0.55)*0.95;\n" +
-            "  col+=spec;\n" +
-            "  if(uClear>0.5){                                   // طبقة ورنيش (clearcoat) على الطلاء والزجاج\n" +
-            "    float ac=0.0216; float Dc=ac/(PI*pow(ndh*ndh*(ac-1.0)+1.0,2.0));\n" +
-            "    vec3 Fc=vec3(0.05)+(vec3(1.0)-vec3(0.05))*pow(1.0-ndv,5.0);\n" +
-            "    col+=uSunC*Dc*G*Fc*ndl*1.15;\n" +
-            "    col+=env*Fc*(1.0-ndv*0.4)*0.55;\n" +
+            "  float metal = clamp(uMetal, 0.0, 1.0);\n" +
+            "  if (uPaintOn > 0.5) { alb = uPaint.rgb; metal = uPaint.a; }\n" +
+            "  float rough = clamp(uRough, 0.055, 1.0);\n" +
+            "  vec3 N = normalize(vN); vec3 V = normalize(uCam - vW); if (dot(N, V) < 0.0) N = -N;\n" +
+            "  vec3 L = normalize(uSun); vec3 H = normalize(L + V);\n" +
+            "  float ndl = max(dot(N, L), 0.0), ndv = max(dot(N, V), 0.0), ndh = max(dot(N, H), 0.0);\n" +
+            "  float sh = sunShadow(vW, N);\n" +
+            "  float a = max(rough * rough, 0.0025), a2 = a * a;\n" +
+            "  float D = a2 / (PI * pow(ndh * ndh * (a2 - 1.0) + 1.0, 2.0));\n" +
+            "  float G = 0.25 / max(ndv * ndl, 0.02);\n" +
+            "  vec3 F0 = mix(vec3(0.042), alb, metal);\n" +
+            "  vec3 F = F0 + (vec3(1.0) - F0) * pow(1.0 - max(dot(V, H), 0.0), 5.0);\n" +
+            "  vec3 spec = uSunC * D * G * F * ndl * 0.85 * sh;\n" +
+            "\n" +
+            "  float fres = pow(1.0 - ndv, 5.0);\n" +
+            "  vec3 R = reflect(-V, N);\n" +
+            "  vec3 env = iblSpec(R, rough) * uEnvK;\n" +
+            "  vec3 col = alb * (1.0 - metal) * (uSunC * ndl * sh * 0.92 + uSkyC * (0.42 + 0.58 * N.y) * 0.95);\n" +
+            "  col += alb * (1.0 - metal) * iblDiff(N) * 0.55 * mix(0.35, 1.0, sh);\n" +
+            "  col += env * (F0 + (vec3(1.0) - F0) * fres) * (1.0 - rough * 0.55) * 0.95;\n" +
+            "  col += spec;\n" +
+            "  if (uClear > 0.5) {                       // ورنيش (clearcoat)\n" +
+            "    float ac = 0.0196;\n" +
+            "    float Dc = ac / (PI * pow(ndh * ndh * (ac - 1.0) + 1.0, 2.0));\n" +
+            "    vec3 Fc = vec3(0.05) + (vec3(1.0) - vec3(0.05)) * pow(1.0 - ndv, 5.0);\n" +
+            "    col += uSunC * Dc * G * Fc * ndl * 1.15 * sh;\n" +
+            "    col += iblSpec(R, 0.05) * Fc * (1.0 - ndv * 0.4) * 0.60 * uEnvK;\n" +
             "  }\n" +
-            "  col+=alb*2.6*uEmisK + uEmis*6.0*uEmisK;           // مصابيح LED متوهجة (أحمر)\n" +
-            "  float rim = pow(1.0-ndv,3.2);                     // ضوء حدّي دافئ من الشمس المنخفضة\n" +
-            "  col += uSunC*rim*0.30*(0.35+0.65*max(dot(N,normalize(vec3(uSun.x,0.0,uSun.z))),0.0));\n" +
-            "  col=applyHaze(col,vW);\n" +
-            "  float aout=base.a*uAlpha;\n" +
-            "  if(aout<uCutoff) discard;\n" +
-            "  oc=vec4(col,aout);\n" +
+            "  // طبقة معدنية دقيقة (flakes) على الطلاء\n" +
+            "  if (uPaintOn > 0.5) {\n" +
+            "    float flake = hash21(floor(vW.xz * 900.0) + floor(vW.y * 900.0));\n" +
+            "    col *= 0.94 + 0.14 * flake;\n" +
+            "  }\n" +
+            "  // غبار الصحراء على الأسطح المائلة للأعلى\n" +
+            "  if (uDirt > 0.001) {\n" +
+            "    float d = uDirt * smoothstep(0.15, 0.85, N.y) * (0.55 + 0.45 * fbm5(vW.xz * 2.4 + vW.y));\n" +
+            "    col = mix(col, srgb(vec3(0.62, 0.52, 0.38)) * (uSunC * ndl * 0.6 + uSkyC), d * 0.75);\n" +
+            "  }\n" +
+            "  col += alb * 2.4 * uEmisK + uEmis * 6.0 * uEmisK;\n" +
+            "  float rim = pow(1.0 - ndv, 3.2);\n" +
+            "  col += uSunC * rim * 0.30 * (0.35 + 0.65 * max(dot(N, normalize(vec3(uSun.x, 0.0, uSun.z))), 0.0)) * mix(0.25, 1.0, sh);\n" +
+            "  col = applyHaze(col, vW);\n" +
+            "  float aout = base.a * uAlpha;\n" +
+            "  if (aout < uCutoff) discard;\n" +
+            "  og = vec4(N * 0.5 + 0.5, (0.0 + clamp(rough, 0.0, 0.999)) / 5.0);\n" +
+            "  oc = vec4(col, aout);\n" +
             "}\n";
 
     static final String VS_WATER = "#version 300 es\n" +
-            "layout(location=0) in vec2 aXZ;\n" +
-            "uniform mat4 uProj,uView;\n" +
+            "layout(location = 0) in vec2 aXZ;\n" +
+            "uniform mat4 uProj, uView;\n" +
             "out vec3 vW;\n" +
-            "void main(){ vec3 w=vec3(aXZ.x,0.0,aXZ.y); vW=w; gl_Position=uProj*uView*vec4(w,1.0); }\n";
+            "void main() {\n" +
+            "  vec3 w = vec3(aXZ.x, 0.0, aXZ.y);\n" +
+            "  vW = w;\n" +
+            "  gl_Position = uProj * uView * vec4(w, 1.0);\n" +
+            "}\n";
 
-    static final String FS_WATER = "#version 300 es\n" + GLSL_COMMON +
-            "in vec3 vW;\n" +
-            "uniform sampler2D uSky,uShore;\n" +
-            "uniform float uShoreHalf;\n" +
-            "uniform vec3 uDeepC,uShallowC;\n" +
-            "out vec4 oc;\n" +
-            "vec3 waveN(vec2 p,float t){\n" +
-            "  vec3 n=vec3(0.0,1.0,0.0);\n" +
-            "  vec2 d1=normalize(vec2(1.0,0.35)), d2=normalize(vec2(-0.4,1.0)), d3=normalize(vec2(0.7,-0.8));\n" +
-            "  float amp=1.0;\n" +
-            "  n.xz+=d1*0.060*cos(dot(p,d1)*0.34+t*1.25)*amp;\n" +
-            "  n.xz+=d2*0.042*cos(dot(p,d2)*0.71+t*1.75)*amp;\n" +
-            "  n.xz+=d3*0.024*cos(dot(p,d3)*1.65+t*2.90)*amp;\n" +
-            "  n.xz+=(vec2(vn(p*0.30+t*0.10),vn(p*0.30+13.7-t*0.12))-0.5)*0.085;\n" +
-            "  return normalize(n);\n" +
+    static final String FS_WATER = "#version 300 es\n" +
+            "precision highp float;\n" +
+            "precision highp sampler2DArray;\n" +
+            "precision highp sampler3D;\n" +
+            "precision highp samplerCube;\n" +
+            "// ===== النظام المشترك: سماء/ضباب + ظلال متعددة الطبقات + IBL =====\n" +
+            "uniform vec3 uSun;        // اتجاه الشمس (وحدة)\n" +
+            "uniform vec3 uSunC;       // لون الشمس × الشدة\n" +
+            "uniform vec3 uSkyC;       // إضاءة السماء المحيطة\n" +
+            "uniform vec3 uHazeC;      // لون الضباب الدافئ\n" +
+            "uniform vec3 uCam;\n" +
+            "uniform float uFogD;\n" +
+            "uniform float uTime;\n" +
+            "uniform float uNight;     // 0 = نهار، 1 = ليل\n" +
+            "uniform float uWet;       // 0 = جاف، 1 = مطر\n" +
+            "uniform float uSand;      // شدة العاصفة الرملية 0..1\n" +
+            "uniform float uBakeK;     // وزن الإضاءة المخبوزة (يقلّ ليلاً)\n" +
+            "uniform mat4 uLightVP[3];\n" +
+            "uniform vec4 uCascadeSplit;      // x,y,z = نهاية كل طبقة (م)، w = العدد\n" +
+            "uniform sampler2DArray uShadow;\n" +
+            "uniform samplerCube uIBL;\n" +
+            "\n" +
+            "const float PI = 3.14159265359;\n" +
+            "\n" +
+            "float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+            "float vn(vec2 p) {\n" +
+            "  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n" +
+            "  float a = hash21(i), b = hash21(i + vec2(1, 0)), c = hash21(i + vec2(0, 1)), d = hash21(i + vec2(1, 1));\n" +
+            "  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n" +
             "}\n" +
-            "void main(){\n" +
-            "  vec2 p=vW.xz;\n" +
-            "  vec3 N=waveN(p,uTime);\n" +
-            "  vec3 V=normalize(uCam-vW);\n" +
-            "  vec3 L=normalize(uSun);\n" +
-            "  vec2 suv=p/(uShoreHalf*2.0)+0.5;\n" +
-            "  float hgt=texture(uShore,clamp(suv,0.001,0.999)).r*70.0-24.0;\n" +
-            "  float deep=smoothstep(-1.0,-16.0,hgt);\n" +
-            "  vec3 body=mix(uShallowC,uDeepC,deep);\n" +
-            "  float fres=0.022+0.978*pow(1.0-max(dot(N,V),0.0),5.0);\n" +
-            "  vec3 R=reflect(-V,N);\n" +
-            "  vec3 refl=srgb(textureLod(uSky,skyUV(R),2.5).rgb)*1.30;\n" +
-            "  vec3 col=mix(body,refl,clamp(fres,0.0,0.95));\n" +
-            "  float glit=pow(max(dot(reflect(-L,N),V),0.0),820.0);\n" +
-            "  float sheen=pow(max(dot(reflect(-L,N),V),0.0),64.0);\n" +
-            "  col+=uSunC*glit*7.0;\n" +
-            "  col+=uSunC*sheen*0.16;\n" +
-            "  float foamBand=smoothstep(1.1,-0.2,hgt)*smoothstep(-2.6,-0.1,hgt);\n" +
-            "  float foam=foamBand*smoothstep(0.38,0.78,fbm5(p*0.55+vec2(uTime*0.22,uTime*0.13)));\n" +
-            "  foam+=smoothstep(0.55,0.90,fbm5(p*1.9-uTime*0.35))*smoothstep(0.6,0.0,hgt)*0.55;\n" +
-            "  col=mix(col,vec3(0.92,0.90,0.86)*(0.65+0.45*uSunC.g),clamp(foam,0.0,0.85));\n" +
-            "  col=applyHaze(col,vW);\n" +
-            "  oc=vec4(col,1.0);\n" +
+            "float fbm5(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * vn(p); p *= 2.03; a *= 0.5; } return s; }\n" +
+            "vec3 srgb(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }\n" +
+            "vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" +
+            "vec2 skyUV(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.1415926); }\n" +
+            "\n" +
+            "vec3 hazeCol(vec3 wp) {\n" +
+            "  vec3 vr = normalize(wp - uCam);\n" +
+            "  float d = length(uCam - wp);\n" +
+            "  float f = 1.0 - exp(-pow(d * uFogD, 1.9));\n" +
+            "  float fwd = max(dot(vr, normalize(uSun)), 0.0);\n" +
+            "  vec3 base = uHazeC * mix(0.32, 1.0, 1.0 - uNight) * (1.0 + 1.15 * uSand);\n" +
+            "  return mix(vec3(0.0), base * (1.0 + 1.9 * pow(fwd, 5.0)), clamp(f, 0.0, 0.97));\n" +
+            "}\n" +
+            "vec3 applyHaze(vec3 col, vec3 wp) {\n" +
+            "  vec3 h = hazeCol(wp);\n" +
+            "  float k = clamp(length(h) / max(length(uHazeC) * mix(0.32, 1.0, 1.0 - uNight), 1e-4), 0.0, 1.0);\n" +
+            "  return col * (1.0 - k) + h;\n" +
+            "}\n" +
+            "\n" +
+            "// ===== ظلال متعددة الطبقات (3 cascades) =====\n" +
+            "float pcfShadow(vec3 wp, vec3 N, float layer) {\n" +
+            "  vec4 sp = uLightVP[int(layer)] * vec4(wp, 1.0);\n" +
+            "  vec3 sc = sp.xyz / sp.w;\n" +
+            "  sc = sc * 0.5 + 0.5;\n" +
+            "  if (sc.z > 1.0 || sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0) return 1.0;\n" +
+            "  float ndl = max(dot(N, normalize(uSun)), 0.0);\n" +
+            "  float bias = mix(0.0035, 0.0008, ndl) / (1.0 + layer * 0.9);\n" +
+            "  float sum = 0.0;\n" +
+            "  float texel = 1.0 / 1024.0;\n" +
+            "  for (int y = -1; y <= 1; y++) {\n" +
+            "    for (int x = -1; x <= 1; x++) {\n" +
+            "      float d = texture(uShadow, vec3(sc.xy + vec2(x, y) * texel, layer)).r;\n" +
+            "      sum += (sc.z - bias > d) ? 0.0 : 1.0;\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return sum / 9.0;\n" +
+            "}\n" +
+            "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
+            "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  float d = length(wp - uCam);\n" +
+            "  float layer = 0.0;\n" +
+            "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
+            "  else if (uCascadeSplit.w > 1.5 && d > uCascadeSplit.y) layer = 1.0;\n" +
+            "  float s = pcfShadow(wp, N, layer);\n" +
+            "  // تنعيم الانتقال بين الطبقات\n" +
+            "  float bandD = layer < 0.5 ? uCascadeSplit.x : (layer < 1.5 ? uCascadeSplit.y : 0.0);\n" +
+            "  if (layer < 1.5 && bandD > 1.0) {\n" +
+            "    float f = smoothstep(bandD * 0.82, bandD, d);\n" +
+            "    if (f > 0.001 && layer + 1.0 < uCascadeSplit.w) {\n" +
+            "      s = mix(s, pcfShadow(wp, N, layer + 1.0), f);\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return mix(1.0, s, 0.94);\n" +
+            "}\n" +
+            "\n" +
+            "// ===== إضاءة بيئية مُصفّاة مسبقاً من الـHDRI =====\n" +
+            "vec3 iblSpec(vec3 R, float rough) {\n" +
+            "  return textureLod(uIBL, R, clamp(rough * 6.0, 0.0, 6.0)).rgb;\n" +
+            "}\n" +
+            "vec3 iblDiff(vec3 N) {\n" +
+            "  // أعلى مستويات الخريطة = إشعاع منتشر تقريبي\n" +
+            "  return textureLod(uIBL, N, 7.0).rgb;\n" +
+            "}\n" +
+            "in vec3 vW;\n" +
+            "uniform mat4 uProj, uView;\n" +
+            "uniform sampler2D uShore, uSkyT;\n" +
+            "uniform float uShoreHalf;\n" +
+            "uniform vec3 uDeepC, uShallowC;\n" +
+            "layout(location = 0) out vec4 oc;\n" +
+            "layout(location = 1) out vec4 og;\n" +
+            "\n" +
+            "float wave(vec2 p, vec2 dir, float amp, float freq, float spd) {\n" +
+            "  return amp * sin(dot(p, normalize(dir)) * freq + uTime * spd);\n" +
+            "}\n" +
+            "void main() {\n" +
+            "  vec3 V = normalize(uCam - vW);\n" +
+            "  vec2 p = vW.xz;\n" +
+            "  float wind = 1.0 + uSand * 1.6;\n" +
+            "  // ثلاث موجات تحليلية + ضجيج\n" +
+            "  float e = 0.45;\n" +
+            "  float h0 = wave(p, vec2(1.0, 0.25), 0.075 * wind, 0.42, 1.15)\n" +
+            "           + wave(p, vec2(-0.6, 1.0), 0.048 * wind, 0.78, 1.6)\n" +
+            "           + wave(p, vec2(0.3, -0.9), 0.026 * wind, 1.7, 2.3)\n" +
+            "           + (fbm5(p * 0.20 + vec2(uTime * 0.25, uTime * 0.12)) - 0.5) * 0.10;\n" +
+            "  float hx = wave(p + vec2(e, 0.0), vec2(1.0, 0.25), 0.075 * wind, 0.42, 1.15)\n" +
+            "           + wave(p + vec2(e, 0.0), vec2(-0.6, 1.0), 0.048 * wind, 0.78, 1.6)\n" +
+            "           + wave(p + vec2(e, 0.0), vec2(0.3, -0.9), 0.026 * wind, 1.7, 2.3)\n" +
+            "           + (fbm5((p + vec2(e, 0.0)) * 0.20 + vec2(uTime * 0.25, uTime * 0.12)) - 0.5) * 0.10;\n" +
+            "  float hz = wave(p + vec2(0.0, e), vec2(1.0, 0.25), 0.075 * wind, 0.42, 1.15)\n" +
+            "           + wave(p + vec2(0.0, e), vec2(-0.6, 1.0), 0.048 * wind, 0.78, 1.6)\n" +
+            "           + wave(p + vec2(0.0, e), vec2(0.3, -0.9), 0.026 * wind, 1.7, 2.3)\n" +
+            "           + (fbm5((p + vec2(0.0, e)) * 0.20 + vec2(uTime * 0.25, uTime * 0.12)) - 0.5) * 0.10;\n" +
+            "  vec3 N = normalize(vec3(-(hx - h0) / e, 1.0, -(hz - h0) / e));\n" +
+            "  // تفاصيل عالية التردد\n" +
+            "  float rip = fbm5(p * 1.7 + vec2(uTime * 0.9, -uTime * 0.5));\n" +
+            "  N = normalize(N + vec3((rip - 0.5) * 0.24, 0.0, (fbm5(p * 1.9 - uTime * 0.3) - 0.5) * 0.24));\n" +
+            "\n" +
+            "  // عمق الماء من خريطة الشاطئ\n" +
+            "  vec2 suv = (vW.xz / (2.0 * uShoreHalf)) + 0.5;\n" +
+            "  float gh = texture(uShore, clamp(suv, 0.0, 1.0)).r * 70.0 - 24.0;\n" +
+            "  float depthW = clamp(-gh, 0.0, 30.0);\n" +
+            "\n" +
+            "  vec3 L = normalize(uSun);\n" +
+            "  float ndv = max(dot(N, V), 0.0);\n" +
+            "  float fres = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);\n" +
+            "  vec3 R = reflect(-V, N);\n" +
+            "  R.y = abs(R.y) + 0.02;\n" +
+            "  vec3 refl = iblSpec(R, 0.06 + uWet * 0.0);\n" +
+            "  vec3 deep = srgb(uDeepC), shallow = srgb(uShallowC);\n" +
+            "  vec3 body = mix(deep, shallow, smoothstep(9.0, 0.4, depthW));\n" +
+            "  body *= (uSunC * max(dot(N, L), 0.0) * 0.35 + uSkyC * 0.8);\n" +
+            "  vec3 col = mix(body, refl * 1.25, clamp(fres * 1.15, 0.0, 0.92));\n" +
+            "  // لمعان الشمس (glitter)\n" +
+            "  vec3 H = normalize(L + V);\n" +
+            "  float spec = pow(max(dot(N, H), 0.0), 820.0) * 7.0;\n" +
+            "  spec += pow(max(dot(N, H), 0.0), 60.0) * 0.20;\n" +
+            "  col += uSunC * spec * max(dot(N, L), 0.0);\n" +
+            "  // زبد الشاطئ\n" +
+            "  float foamBand = smoothstep(1.2, -0.25, gh) * smoothstep(-2.8, -0.15, gh);\n" +
+            "  float foamN = fbm5(p * 2.6 + vec2(uTime * 0.6, -uTime * 0.4));\n" +
+            "  col = mix(col, vec3(0.92, 0.95, 0.96) * (uSunC * 0.45 + uSkyC * 1.2), clamp(foamBand * (0.45 + 0.9 * foamN), 0.0, 1.0));\n" +
+            "  col = mix(col, hazeCol(vW) + col * 0.35, clamp(length(hazeCol(vW)) / max(length(uHazeC), 1e-4), 0.0, 0.95));\n" +
+            "  og = vec4(N * 0.5 + 0.5, (4.0 + clamp(0.10 + uWet * 0.05, 0.0, 0.999)) / 5.0);\n" +
+            "  oc = vec4(col, 1.0);\n" +
             "}\n";
 
     static final String VS_SKID = "#version 300 es\n" +
-            "layout(location=0) in vec3 aPos;\n" +
-            "layout(location=1) in vec2 aUV;\n" +
-            "layout(location=2) in float aA;\n" +
-            "uniform mat4 uProj,uView;\n" +
-            "out vec2 vUV; out float vA; out vec3 vW;\n" +
-            "void main(){ vUV=aUV; vA=aA; vW=aPos; gl_Position=uProj*uView*vec4(aPos,1.0); }\n";
+            "layout(location = 0) in vec3 aPos;\n" +
+            "layout(location = 1) in vec2 aUV;\n" +
+            "layout(location = 2) in float aA;\n" +
+            "uniform mat4 uProj, uView;\n" +
+            "out vec2 vUV; out float vA;\n" +
+            "void main() {\n" +
+            "  vUV = aUV; vA = aA;\n" +
+            "  gl_Position = uProj * uView * vec4(aPos, 1.0);\n" +
+            "}\n";
 
-    static final String FS_SKID = "#version 300 es\n" + GLSL_COMMON +
-            "in vec2 vUV; in float vA; in vec3 vW;\n" +
+    static final String FS_SKID = "#version 300 es\n" +
+            "precision highp float;\n" +
+            "precision highp sampler2DArray;\n" +
+            "precision highp sampler3D;\n" +
+            "precision highp samplerCube;\n" +
+            "// ===== النظام المشترك: سماء/ضباب + ظلال متعددة الطبقات + IBL =====\n" +
+            "uniform vec3 uSun;        // اتجاه الشمس (وحدة)\n" +
+            "uniform vec3 uSunC;       // لون الشمس × الشدة\n" +
+            "uniform vec3 uSkyC;       // إضاءة السماء المحيطة\n" +
+            "uniform vec3 uHazeC;      // لون الضباب الدافئ\n" +
+            "uniform vec3 uCam;\n" +
+            "uniform float uFogD;\n" +
+            "uniform float uTime;\n" +
+            "uniform float uNight;     // 0 = نهار، 1 = ليل\n" +
+            "uniform float uWet;       // 0 = جاف، 1 = مطر\n" +
+            "uniform float uSand;      // شدة العاصفة الرملية 0..1\n" +
+            "uniform float uBakeK;     // وزن الإضاءة المخبوزة (يقلّ ليلاً)\n" +
+            "uniform mat4 uLightVP[3];\n" +
+            "uniform vec4 uCascadeSplit;      // x,y,z = نهاية كل طبقة (م)، w = العدد\n" +
+            "uniform sampler2DArray uShadow;\n" +
+            "uniform samplerCube uIBL;\n" +
+            "\n" +
+            "const float PI = 3.14159265359;\n" +
+            "\n" +
+            "float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+            "float vn(vec2 p) {\n" +
+            "  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n" +
+            "  float a = hash21(i), b = hash21(i + vec2(1, 0)), c = hash21(i + vec2(0, 1)), d = hash21(i + vec2(1, 1));\n" +
+            "  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n" +
+            "}\n" +
+            "float fbm5(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * vn(p); p *= 2.03; a *= 0.5; } return s; }\n" +
+            "vec3 srgb(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }\n" +
+            "vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" +
+            "vec2 skyUV(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.1415926); }\n" +
+            "\n" +
+            "vec3 hazeCol(vec3 wp) {\n" +
+            "  vec3 vr = normalize(wp - uCam);\n" +
+            "  float d = length(uCam - wp);\n" +
+            "  float f = 1.0 - exp(-pow(d * uFogD, 1.9));\n" +
+            "  float fwd = max(dot(vr, normalize(uSun)), 0.0);\n" +
+            "  vec3 base = uHazeC * mix(0.32, 1.0, 1.0 - uNight) * (1.0 + 1.15 * uSand);\n" +
+            "  return mix(vec3(0.0), base * (1.0 + 1.9 * pow(fwd, 5.0)), clamp(f, 0.0, 0.97));\n" +
+            "}\n" +
+            "vec3 applyHaze(vec3 col, vec3 wp) {\n" +
+            "  vec3 h = hazeCol(wp);\n" +
+            "  float k = clamp(length(h) / max(length(uHazeC) * mix(0.32, 1.0, 1.0 - uNight), 1e-4), 0.0, 1.0);\n" +
+            "  return col * (1.0 - k) + h;\n" +
+            "}\n" +
+            "\n" +
+            "// ===== ظلال متعددة الطبقات (3 cascades) =====\n" +
+            "float pcfShadow(vec3 wp, vec3 N, float layer) {\n" +
+            "  vec4 sp = uLightVP[int(layer)] * vec4(wp, 1.0);\n" +
+            "  vec3 sc = sp.xyz / sp.w;\n" +
+            "  sc = sc * 0.5 + 0.5;\n" +
+            "  if (sc.z > 1.0 || sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0) return 1.0;\n" +
+            "  float ndl = max(dot(N, normalize(uSun)), 0.0);\n" +
+            "  float bias = mix(0.0035, 0.0008, ndl) / (1.0 + layer * 0.9);\n" +
+            "  float sum = 0.0;\n" +
+            "  float texel = 1.0 / 1024.0;\n" +
+            "  for (int y = -1; y <= 1; y++) {\n" +
+            "    for (int x = -1; x <= 1; x++) {\n" +
+            "      float d = texture(uShadow, vec3(sc.xy + vec2(x, y) * texel, layer)).r;\n" +
+            "      sum += (sc.z - bias > d) ? 0.0 : 1.0;\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return sum / 9.0;\n" +
+            "}\n" +
+            "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
+            "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  float d = length(wp - uCam);\n" +
+            "  float layer = 0.0;\n" +
+            "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
+            "  else if (uCascadeSplit.w > 1.5 && d > uCascadeSplit.y) layer = 1.0;\n" +
+            "  float s = pcfShadow(wp, N, layer);\n" +
+            "  // تنعيم الانتقال بين الطبقات\n" +
+            "  float bandD = layer < 0.5 ? uCascadeSplit.x : (layer < 1.5 ? uCascadeSplit.y : 0.0);\n" +
+            "  if (layer < 1.5 && bandD > 1.0) {\n" +
+            "    float f = smoothstep(bandD * 0.82, bandD, d);\n" +
+            "    if (f > 0.001 && layer + 1.0 < uCascadeSplit.w) {\n" +
+            "      s = mix(s, pcfShadow(wp, N, layer + 1.0), f);\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return mix(1.0, s, 0.94);\n" +
+            "}\n" +
+            "\n" +
+            "// ===== إضاءة بيئية مُصفّاة مسبقاً من الـHDRI =====\n" +
+            "vec3 iblSpec(vec3 R, float rough) {\n" +
+            "  return textureLod(uIBL, R, clamp(rough * 6.0, 0.0, 6.0)).rgb;\n" +
+            "}\n" +
+            "vec3 iblDiff(vec3 N) {\n" +
+            "  // أعلى مستويات الخريطة = إشعاع منتشر تقريبي\n" +
+            "  return textureLod(uIBL, N, 7.0).rgb;\n" +
+            "}\n" +
+            "in vec2 vUV; in float vA;\n" +
             "out vec4 oc;\n" +
-            "void main(){\n" +
-            "  float edge=1.0-smoothstep(0.30,0.5,abs(vUV.x-0.5));\n" +
-            "  float a=vA*edge;\n" +
-            "  if(a<0.01) discard;\n" +
-            "  vec3 c=vec3(0.030,0.028,0.026);\n" +
-            "  vec3 h=hazeCol(vW);\n" +
-            "  float k=length(h)/max(length(uHazeC),1e-4);\n" +
-            "  oc=vec4(c*(1.0-k)+h,a);\n" +
+            "void main() {\n" +
+            "  float across = abs(vUV.y * 2.0 - 1.0);\n" +
+            "  float edge = smoothstep(1.0, 0.35, across);\n" +
+            "  float grain = 0.82 + 0.18 * vn(vUV * vec2(140.0, 24.0));\n" +
+            "  float a = vA * edge * grain;\n" +
+            "  if (a < 0.01) discard;\n" +
+            "  vec3 c = vec3(0.045, 0.043, 0.040) * (0.9 + 0.2 * grain);\n" +
+            "  oc = vec4(c, a);\n" +
             "}\n";
 
     static final String VS_SOFT = "#version 300 es\n" +
-            "layout(location=0) in vec3 aPos;\n" +
-            "layout(location=1) in vec2 aUV;\n" +
-            "layout(location=2) in vec4 aCol;\n" +
-            "uniform mat4 uProj,uView;\n" +
-            "out vec2 vUV; out vec4 vC; out vec3 vW;\n" +
-            "void main(){ vUV=aUV; vC=aCol; vW=aPos; gl_Position=uProj*uView*vec4(aPos,1.0); }\n";
+            "layout(location = 0) in vec3 aPos;\n" +
+            "layout(location = 1) in vec2 aUV;\n" +
+            "layout(location = 2) in vec4 aCol;\n" +
+            "uniform mat4 uProj, uView;\n" +
+            "out vec2 vUV; out vec4 vCol; out vec3 vW;\n" +
+            "void main() {\n" +
+            "  vUV = aUV; vCol = aCol; vW = aPos;\n" +
+            "  gl_Position = uProj * uView * vec4(aPos, 1.0);\n" +
+            "}\n";
 
-    static final String FS_SOFT = "#version 300 es\n" + GLSL_COMMON +
-            "in vec2 vUV; in vec4 vC; in vec3 vW;\n" +
+    static final String FS_SOFT = "#version 300 es\n" +
+            "precision highp float;\n" +
+            "precision highp sampler2DArray;\n" +
+            "precision highp sampler3D;\n" +
+            "precision highp samplerCube;\n" +
+            "// ===== النظام المشترك: سماء/ضباب + ظلال متعددة الطبقات + IBL =====\n" +
+            "uniform vec3 uSun;        // اتجاه الشمس (وحدة)\n" +
+            "uniform vec3 uSunC;       // لون الشمس × الشدة\n" +
+            "uniform vec3 uSkyC;       // إضاءة السماء المحيطة\n" +
+            "uniform vec3 uHazeC;      // لون الضباب الدافئ\n" +
+            "uniform vec3 uCam;\n" +
+            "uniform float uFogD;\n" +
+            "uniform float uTime;\n" +
+            "uniform float uNight;     // 0 = نهار، 1 = ليل\n" +
+            "uniform float uWet;       // 0 = جاف، 1 = مطر\n" +
+            "uniform float uSand;      // شدة العاصفة الرملية 0..1\n" +
+            "uniform float uBakeK;     // وزن الإضاءة المخبوزة (يقلّ ليلاً)\n" +
+            "uniform mat4 uLightVP[3];\n" +
+            "uniform vec4 uCascadeSplit;      // x,y,z = نهاية كل طبقة (م)، w = العدد\n" +
+            "uniform sampler2DArray uShadow;\n" +
+            "uniform samplerCube uIBL;\n" +
+            "\n" +
+            "const float PI = 3.14159265359;\n" +
+            "\n" +
+            "float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+            "float vn(vec2 p) {\n" +
+            "  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n" +
+            "  float a = hash21(i), b = hash21(i + vec2(1, 0)), c = hash21(i + vec2(0, 1)), d = hash21(i + vec2(1, 1));\n" +
+            "  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n" +
+            "}\n" +
+            "float fbm5(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * vn(p); p *= 2.03; a *= 0.5; } return s; }\n" +
+            "vec3 srgb(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }\n" +
+            "vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" +
+            "vec2 skyUV(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.1415926); }\n" +
+            "\n" +
+            "vec3 hazeCol(vec3 wp) {\n" +
+            "  vec3 vr = normalize(wp - uCam);\n" +
+            "  float d = length(uCam - wp);\n" +
+            "  float f = 1.0 - exp(-pow(d * uFogD, 1.9));\n" +
+            "  float fwd = max(dot(vr, normalize(uSun)), 0.0);\n" +
+            "  vec3 base = uHazeC * mix(0.32, 1.0, 1.0 - uNight) * (1.0 + 1.15 * uSand);\n" +
+            "  return mix(vec3(0.0), base * (1.0 + 1.9 * pow(fwd, 5.0)), clamp(f, 0.0, 0.97));\n" +
+            "}\n" +
+            "vec3 applyHaze(vec3 col, vec3 wp) {\n" +
+            "  vec3 h = hazeCol(wp);\n" +
+            "  float k = clamp(length(h) / max(length(uHazeC) * mix(0.32, 1.0, 1.0 - uNight), 1e-4), 0.0, 1.0);\n" +
+            "  return col * (1.0 - k) + h;\n" +
+            "}\n" +
+            "\n" +
+            "// ===== ظلال متعددة الطبقات (3 cascades) =====\n" +
+            "float pcfShadow(vec3 wp, vec3 N, float layer) {\n" +
+            "  vec4 sp = uLightVP[int(layer)] * vec4(wp, 1.0);\n" +
+            "  vec3 sc = sp.xyz / sp.w;\n" +
+            "  sc = sc * 0.5 + 0.5;\n" +
+            "  if (sc.z > 1.0 || sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0) return 1.0;\n" +
+            "  float ndl = max(dot(N, normalize(uSun)), 0.0);\n" +
+            "  float bias = mix(0.0035, 0.0008, ndl) / (1.0 + layer * 0.9);\n" +
+            "  float sum = 0.0;\n" +
+            "  float texel = 1.0 / 1024.0;\n" +
+            "  for (int y = -1; y <= 1; y++) {\n" +
+            "    for (int x = -1; x <= 1; x++) {\n" +
+            "      float d = texture(uShadow, vec3(sc.xy + vec2(x, y) * texel, layer)).r;\n" +
+            "      sum += (sc.z - bias > d) ? 0.0 : 1.0;\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return sum / 9.0;\n" +
+            "}\n" +
+            "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
+            "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  float d = length(wp - uCam);\n" +
+            "  float layer = 0.0;\n" +
+            "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
+            "  else if (uCascadeSplit.w > 1.5 && d > uCascadeSplit.y) layer = 1.0;\n" +
+            "  float s = pcfShadow(wp, N, layer);\n" +
+            "  // تنعيم الانتقال بين الطبقات\n" +
+            "  float bandD = layer < 0.5 ? uCascadeSplit.x : (layer < 1.5 ? uCascadeSplit.y : 0.0);\n" +
+            "  if (layer < 1.5 && bandD > 1.0) {\n" +
+            "    float f = smoothstep(bandD * 0.82, bandD, d);\n" +
+            "    if (f > 0.001 && layer + 1.0 < uCascadeSplit.w) {\n" +
+            "      s = mix(s, pcfShadow(wp, N, layer + 1.0), f);\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return mix(1.0, s, 0.94);\n" +
+            "}\n" +
+            "\n" +
+            "// ===== إضاءة بيئية مُصفّاة مسبقاً من الـHDRI =====\n" +
+            "vec3 iblSpec(vec3 R, float rough) {\n" +
+            "  return textureLod(uIBL, R, clamp(rough * 6.0, 0.0, 6.0)).rgb;\n" +
+            "}\n" +
+            "vec3 iblDiff(vec3 N) {\n" +
+            "  // أعلى مستويات الخريطة = إشعاع منتشر تقريبي\n" +
+            "  return textureLod(uIBL, N, 7.0).rgb;\n" +
+            "}\n" +
+            "in vec2 vUV; in vec4 vCol; in vec3 vW;\n" +
+            "uniform float uSoft;\n" +
             "out vec4 oc;\n" +
-            "void main(){\n" +
-            "  vec2 d=vUV*2.0-1.0;\n" +
-            "  float r=length(d);\n" +
-            "  float m=1.0-smoothstep(0.15,1.0,r);\n" +
-            "  m*=m;\n" +
-            "  float a=vC.a*m;\n" +
-            "  if(a<0.004) discard;\n" +
-            "  vec3 c=vC.rgb;\n" +
-            "  vec3 h=hazeCol(vW);\n" +
-            "  float k=length(h)/max(length(uHazeC),1e-4);\n" +
-            "  oc=vec4(c*(1.0-k)+h,a);\n" +
+            "void main() {\n" +
+            "  vec2 d = vUV * 2.0 - 1.0;\n" +
+            "  float r2 = dot(d, d);\n" +
+            "  if (r2 > 1.0) discard;\n" +
+            "  float mask = pow(1.0 - r2, mix(2.2, 3.4, uSoft));\n" +
+            "  // تفتيت الحواف بضجيج لتبدو سحابة لا قرصاً\n" +
+            "  mask *= 0.72 + 0.55 * fbm5(vUV * 4.0 + vW.xz * 0.6 - uTime * 0.15);\n" +
+            "  float a = clamp(vCol.a * mask, 0.0, 1.0);\n" +
+            "  if (a < 0.004) discard;\n" +
+            "  vec3 c = vCol.rgb * (uSunC * 0.22 + uSkyC * 0.9 + iblDiff(vec3(0.0, 1.0, 0.0)) * 0.35);\n" +
+            "  c = applyHaze(c, vW);\n" +
+            "  oc = vec4(c, a);\n" +
+            "}\n";
+
+    static final String VS_RAIN = "#version 300 es\n" +
+            "layout(location = 0) in vec3 aPos;\n" +
+            "layout(location = 1) in vec2 aUV;\n" +
+            "layout(location = 2) in vec4 aCol;\n" +
+            "uniform mat4 uProj, uView;\n" +
+            "uniform vec3 uWind;\n" +
+            "out vec2 vUV; out vec4 vCol; out vec3 vW;\n" +
+            "void main() {\n" +
+            "  vUV = aUV; vCol = aCol; vW = aPos;\n" +
+            "  gl_Position = uProj * uView * vec4(aPos + uWind * aUV.y * 0.04, 1.0);\n" +
+            "}\n";
+
+    static final String FS_RAIN = "#version 300 es\n" +
+            "precision highp float;\n" +
+            "precision highp sampler2DArray;\n" +
+            "precision highp sampler3D;\n" +
+            "precision highp samplerCube;\n" +
+            "// ===== النظام المشترك: سماء/ضباب + ظلال متعددة الطبقات + IBL =====\n" +
+            "uniform vec3 uSun;        // اتجاه الشمس (وحدة)\n" +
+            "uniform vec3 uSunC;       // لون الشمس × الشدة\n" +
+            "uniform vec3 uSkyC;       // إضاءة السماء المحيطة\n" +
+            "uniform vec3 uHazeC;      // لون الضباب الدافئ\n" +
+            "uniform vec3 uCam;\n" +
+            "uniform float uFogD;\n" +
+            "uniform float uTime;\n" +
+            "uniform float uNight;     // 0 = نهار، 1 = ليل\n" +
+            "uniform float uWet;       // 0 = جاف، 1 = مطر\n" +
+            "uniform float uSand;      // شدة العاصفة الرملية 0..1\n" +
+            "uniform float uBakeK;     // وزن الإضاءة المخبوزة (يقلّ ليلاً)\n" +
+            "uniform mat4 uLightVP[3];\n" +
+            "uniform vec4 uCascadeSplit;      // x,y,z = نهاية كل طبقة (م)، w = العدد\n" +
+            "uniform sampler2DArray uShadow;\n" +
+            "uniform samplerCube uIBL;\n" +
+            "\n" +
+            "const float PI = 3.14159265359;\n" +
+            "\n" +
+            "float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+            "float vn(vec2 p) {\n" +
+            "  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n" +
+            "  float a = hash21(i), b = hash21(i + vec2(1, 0)), c = hash21(i + vec2(0, 1)), d = hash21(i + vec2(1, 1));\n" +
+            "  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n" +
+            "}\n" +
+            "float fbm5(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * vn(p); p *= 2.03; a *= 0.5; } return s; }\n" +
+            "vec3 srgb(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }\n" +
+            "vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" +
+            "vec2 skyUV(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.1415926); }\n" +
+            "\n" +
+            "vec3 hazeCol(vec3 wp) {\n" +
+            "  vec3 vr = normalize(wp - uCam);\n" +
+            "  float d = length(uCam - wp);\n" +
+            "  float f = 1.0 - exp(-pow(d * uFogD, 1.9));\n" +
+            "  float fwd = max(dot(vr, normalize(uSun)), 0.0);\n" +
+            "  vec3 base = uHazeC * mix(0.32, 1.0, 1.0 - uNight) * (1.0 + 1.15 * uSand);\n" +
+            "  return mix(vec3(0.0), base * (1.0 + 1.9 * pow(fwd, 5.0)), clamp(f, 0.0, 0.97));\n" +
+            "}\n" +
+            "vec3 applyHaze(vec3 col, vec3 wp) {\n" +
+            "  vec3 h = hazeCol(wp);\n" +
+            "  float k = clamp(length(h) / max(length(uHazeC) * mix(0.32, 1.0, 1.0 - uNight), 1e-4), 0.0, 1.0);\n" +
+            "  return col * (1.0 - k) + h;\n" +
+            "}\n" +
+            "\n" +
+            "// ===== ظلال متعددة الطبقات (3 cascades) =====\n" +
+            "float pcfShadow(vec3 wp, vec3 N, float layer) {\n" +
+            "  vec4 sp = uLightVP[int(layer)] * vec4(wp, 1.0);\n" +
+            "  vec3 sc = sp.xyz / sp.w;\n" +
+            "  sc = sc * 0.5 + 0.5;\n" +
+            "  if (sc.z > 1.0 || sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0) return 1.0;\n" +
+            "  float ndl = max(dot(N, normalize(uSun)), 0.0);\n" +
+            "  float bias = mix(0.0035, 0.0008, ndl) / (1.0 + layer * 0.9);\n" +
+            "  float sum = 0.0;\n" +
+            "  float texel = 1.0 / 1024.0;\n" +
+            "  for (int y = -1; y <= 1; y++) {\n" +
+            "    for (int x = -1; x <= 1; x++) {\n" +
+            "      float d = texture(uShadow, vec3(sc.xy + vec2(x, y) * texel, layer)).r;\n" +
+            "      sum += (sc.z - bias > d) ? 0.0 : 1.0;\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return sum / 9.0;\n" +
+            "}\n" +
+            "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
+            "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  float d = length(wp - uCam);\n" +
+            "  float layer = 0.0;\n" +
+            "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
+            "  else if (uCascadeSplit.w > 1.5 && d > uCascadeSplit.y) layer = 1.0;\n" +
+            "  float s = pcfShadow(wp, N, layer);\n" +
+            "  // تنعيم الانتقال بين الطبقات\n" +
+            "  float bandD = layer < 0.5 ? uCascadeSplit.x : (layer < 1.5 ? uCascadeSplit.y : 0.0);\n" +
+            "  if (layer < 1.5 && bandD > 1.0) {\n" +
+            "    float f = smoothstep(bandD * 0.82, bandD, d);\n" +
+            "    if (f > 0.001 && layer + 1.0 < uCascadeSplit.w) {\n" +
+            "      s = mix(s, pcfShadow(wp, N, layer + 1.0), f);\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return mix(1.0, s, 0.94);\n" +
+            "}\n" +
+            "\n" +
+            "// ===== إضاءة بيئية مُصفّاة مسبقاً من الـHDRI =====\n" +
+            "vec3 iblSpec(vec3 R, float rough) {\n" +
+            "  return textureLod(uIBL, R, clamp(rough * 6.0, 0.0, 6.0)).rgb;\n" +
+            "}\n" +
+            "vec3 iblDiff(vec3 N) {\n" +
+            "  // أعلى مستويات الخريطة = إشعاع منتشر تقريبي\n" +
+            "  return textureLod(uIBL, N, 7.0).rgb;\n" +
+            "}\n" +
+            "in vec2 vUV; in vec4 vCol; in vec3 vW;\n" +
+            "out vec4 oc;\n" +
+            "void main() {\n" +
+            "  float x = abs(vUV.x * 2.0 - 1.0);\n" +
+            "  float taper = 1.0 - abs(vUV.y * 2.0 - 1.0);\n" +
+            "  float a = vCol.a * smoothstep(1.0, 0.0, x) * smoothstep(0.0, 0.35, taper);\n" +
+            "  if (a < 0.01) discard;\n" +
+            "  vec3 c = vec3(0.72, 0.78, 0.86) * (uSunC * 0.10 + uSkyC * 1.5);\n" +
+            "  oc = vec4(c, a);\n" +
             "}\n";
 
     static final String VS_VEG = "#version 300 es\n" +
-            "layout(location=0) in vec3 aPos;\n" +
-            "layout(location=1) in vec2 aUV;\n" +
-            "layout(location=2) in float aTint;\n" +
-            "uniform mat4 uProj,uView;\n" +
-            "out vec2 vUV; out vec3 vW; out float vT;\n" +
-            "void main(){ vUV=aUV; vT=aTint; vW=aPos; gl_Position=uProj*uView*vec4(aPos,1.0); }\n";
+            "layout(location = 0) in vec3 aPos;\n" +
+            "layout(location = 1) in vec2 aUV;\n" +
+            "layout(location = 2) in float aTint;\n" +
+            "uniform mat4 uProj, uView;\n" +
+            "out vec2 vUV; out float vTint; out vec3 vW; out vec3 vN;\n" +
+            "void main() {\n" +
+            "  vW = aPos; vUV = aUV; vTint = aTint;\n" +
+            "  vN = normalize(vec3(aPos.x - uCam.x, 0.15, aPos.z - uCam.z));\n" +
+            "  gl_Position = uProj * uView * vec4(aPos, 1.0);\n" +
+            "}\n";
 
-    static final String FS_VEG = "#version 300 es\n" + GLSL_COMMON +
-            "in vec2 vUV; in vec3 vW; in float vT;\n" +
+    static final String FS_VEG = "#version 300 es\n" +
+            "precision highp float;\n" +
+            "precision highp sampler2DArray;\n" +
+            "precision highp sampler3D;\n" +
+            "precision highp samplerCube;\n" +
+            "// ===== النظام المشترك: سماء/ضباب + ظلال متعددة الطبقات + IBL =====\n" +
+            "uniform vec3 uSun;        // اتجاه الشمس (وحدة)\n" +
+            "uniform vec3 uSunC;       // لون الشمس × الشدة\n" +
+            "uniform vec3 uSkyC;       // إضاءة السماء المحيطة\n" +
+            "uniform vec3 uHazeC;      // لون الضباب الدافئ\n" +
+            "uniform vec3 uCam;\n" +
+            "uniform float uFogD;\n" +
+            "uniform float uTime;\n" +
+            "uniform float uNight;     // 0 = نهار، 1 = ليل\n" +
+            "uniform float uWet;       // 0 = جاف، 1 = مطر\n" +
+            "uniform float uSand;      // شدة العاصفة الرملية 0..1\n" +
+            "uniform float uBakeK;     // وزن الإضاءة المخبوزة (يقلّ ليلاً)\n" +
+            "uniform mat4 uLightVP[3];\n" +
+            "uniform vec4 uCascadeSplit;      // x,y,z = نهاية كل طبقة (م)، w = العدد\n" +
+            "uniform sampler2DArray uShadow;\n" +
+            "uniform samplerCube uIBL;\n" +
+            "\n" +
+            "const float PI = 3.14159265359;\n" +
+            "\n" +
+            "float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+            "float vn(vec2 p) {\n" +
+            "  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n" +
+            "  float a = hash21(i), b = hash21(i + vec2(1, 0)), c = hash21(i + vec2(0, 1)), d = hash21(i + vec2(1, 1));\n" +
+            "  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n" +
+            "}\n" +
+            "float fbm5(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * vn(p); p *= 2.03; a *= 0.5; } return s; }\n" +
+            "vec3 srgb(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }\n" +
+            "vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" +
+            "vec2 skyUV(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.1415926); }\n" +
+            "\n" +
+            "vec3 hazeCol(vec3 wp) {\n" +
+            "  vec3 vr = normalize(wp - uCam);\n" +
+            "  float d = length(uCam - wp);\n" +
+            "  float f = 1.0 - exp(-pow(d * uFogD, 1.9));\n" +
+            "  float fwd = max(dot(vr, normalize(uSun)), 0.0);\n" +
+            "  vec3 base = uHazeC * mix(0.32, 1.0, 1.0 - uNight) * (1.0 + 1.15 * uSand);\n" +
+            "  return mix(vec3(0.0), base * (1.0 + 1.9 * pow(fwd, 5.0)), clamp(f, 0.0, 0.97));\n" +
+            "}\n" +
+            "vec3 applyHaze(vec3 col, vec3 wp) {\n" +
+            "  vec3 h = hazeCol(wp);\n" +
+            "  float k = clamp(length(h) / max(length(uHazeC) * mix(0.32, 1.0, 1.0 - uNight), 1e-4), 0.0, 1.0);\n" +
+            "  return col * (1.0 - k) + h;\n" +
+            "}\n" +
+            "\n" +
+            "// ===== ظلال متعددة الطبقات (3 cascades) =====\n" +
+            "float pcfShadow(vec3 wp, vec3 N, float layer) {\n" +
+            "  vec4 sp = uLightVP[int(layer)] * vec4(wp, 1.0);\n" +
+            "  vec3 sc = sp.xyz / sp.w;\n" +
+            "  sc = sc * 0.5 + 0.5;\n" +
+            "  if (sc.z > 1.0 || sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0) return 1.0;\n" +
+            "  float ndl = max(dot(N, normalize(uSun)), 0.0);\n" +
+            "  float bias = mix(0.0035, 0.0008, ndl) / (1.0 + layer * 0.9);\n" +
+            "  float sum = 0.0;\n" +
+            "  float texel = 1.0 / 1024.0;\n" +
+            "  for (int y = -1; y <= 1; y++) {\n" +
+            "    for (int x = -1; x <= 1; x++) {\n" +
+            "      float d = texture(uShadow, vec3(sc.xy + vec2(x, y) * texel, layer)).r;\n" +
+            "      sum += (sc.z - bias > d) ? 0.0 : 1.0;\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return sum / 9.0;\n" +
+            "}\n" +
+            "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
+            "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  float d = length(wp - uCam);\n" +
+            "  float layer = 0.0;\n" +
+            "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
+            "  else if (uCascadeSplit.w > 1.5 && d > uCascadeSplit.y) layer = 1.0;\n" +
+            "  float s = pcfShadow(wp, N, layer);\n" +
+            "  // تنعيم الانتقال بين الطبقات\n" +
+            "  float bandD = layer < 0.5 ? uCascadeSplit.x : (layer < 1.5 ? uCascadeSplit.y : 0.0);\n" +
+            "  if (layer < 1.5 && bandD > 1.0) {\n" +
+            "    float f = smoothstep(bandD * 0.82, bandD, d);\n" +
+            "    if (f > 0.001 && layer + 1.0 < uCascadeSplit.w) {\n" +
+            "      s = mix(s, pcfShadow(wp, N, layer + 1.0), f);\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return mix(1.0, s, 0.94);\n" +
+            "}\n" +
+            "\n" +
+            "// ===== إضاءة بيئية مُصفّاة مسبقاً من الـHDRI =====\n" +
+            "vec3 iblSpec(vec3 R, float rough) {\n" +
+            "  return textureLod(uIBL, R, clamp(rough * 6.0, 0.0, 6.0)).rgb;\n" +
+            "}\n" +
+            "vec3 iblDiff(vec3 N) {\n" +
+            "  // أعلى مستويات الخريطة = إشعاع منتشر تقريبي\n" +
+            "  return textureLod(uIBL, N, 7.0).rgb;\n" +
+            "}\n" +
+            "in vec2 vUV; in float vTint; in vec3 vW; in vec3 vN;\n" +
             "uniform sampler2D uTex;\n" +
+            "layout(location = 0) out vec4 oc;\n" +
+            "layout(location = 1) out vec4 og;\n" +
+            "void main() {\n" +
+            "  vec4 t = texture(uTex, vUV);\n" +
+            "  if (t.a < 0.42) discard;\n" +
+            "  vec3 V = normalize(uCam - vW);\n" +
+            "  vec3 N = normalize(vN); if (dot(N, V) < 0.0) N = -N;\n" +
+            "  N = normalize(mix(N, vec3(0.0, 1.0, 0.0), 0.55));\n" +
+            "  vec3 L = normalize(uSun);\n" +
+            "  float ndl = max(dot(N, L), 0.0);\n" +
+            "  float sh = sunShadow(vW, N);\n" +
+            "  float sway = sin(uTime * 1.7 + vW.x * 0.35 + vW.z * 0.21) * 0.5 + 0.5;\n" +
+            "  vec3 alb = srgb(t.rgb) * vTint * (0.92 + 0.16 * sway);\n" +
+            "  vec3 col = alb * (uSunC * (0.35 + 0.65 * ndl) * sh + uSkyC * 1.05 * mix(0.5, 1.0, sh));\n" +
+            "  col += alb * iblDiff(N) * 0.25;\n" +
+            "  // ضوء خلفي يخترق أوراق النبات عند الشمس المنخفضة (translucency)\n" +
+            "  float back = pow(max(dot(-V, L), 0.0), 2.5);\n" +
+            "  col += alb * uSunC * back * 0.55 * sh;\n" +
+            "  col = applyHaze(col, vW);\n" +
+            "  og = vec4(N * 0.5 + 0.5, 4.9 / 5.0);\n" +
+            "  oc = vec4(col, 1.0);\n" +
+            "}\n";
+
+    static final String VS_BIRD = "#version 300 es\n" +
+            "layout(location = 0) in vec3 aPos;\n" +
+            "layout(location = 1) in vec3 aNrm;\n" +
+            "layout(location = 2) in vec3 aCol;\n" +
+            "uniform mat4 uProj, uView, uModel;\n" +
+            "uniform mat3 uNrmM;\n" +
+            "out vec3 vN; out vec3 vW; out vec3 vCol;\n" +
+            "void main() {\n" +
+            "  vec4 w = uModel * vec4(aPos, 1.0);\n" +
+            "  vW = w.xyz; vN = uNrmM * aNrm; vCol = aCol;\n" +
+            "  gl_Position = uProj * uView * w;\n" +
+            "}\n";
+
+    static final String FS_BIRD = "#version 300 es\n" +
+            "precision highp float;\n" +
+            "precision highp sampler2DArray;\n" +
+            "precision highp sampler3D;\n" +
+            "precision highp samplerCube;\n" +
+            "// ===== النظام المشترك: سماء/ضباب + ظلال متعددة الطبقات + IBL =====\n" +
+            "uniform vec3 uSun;        // اتجاه الشمس (وحدة)\n" +
+            "uniform vec3 uSunC;       // لون الشمس × الشدة\n" +
+            "uniform vec3 uSkyC;       // إضاءة السماء المحيطة\n" +
+            "uniform vec3 uHazeC;      // لون الضباب الدافئ\n" +
+            "uniform vec3 uCam;\n" +
+            "uniform float uFogD;\n" +
+            "uniform float uTime;\n" +
+            "uniform float uNight;     // 0 = نهار، 1 = ليل\n" +
+            "uniform float uWet;       // 0 = جاف، 1 = مطر\n" +
+            "uniform float uSand;      // شدة العاصفة الرملية 0..1\n" +
+            "uniform float uBakeK;     // وزن الإضاءة المخبوزة (يقلّ ليلاً)\n" +
+            "uniform mat4 uLightVP[3];\n" +
+            "uniform vec4 uCascadeSplit;      // x,y,z = نهاية كل طبقة (م)، w = العدد\n" +
+            "uniform sampler2DArray uShadow;\n" +
+            "uniform samplerCube uIBL;\n" +
+            "\n" +
+            "const float PI = 3.14159265359;\n" +
+            "\n" +
+            "float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+            "float vn(vec2 p) {\n" +
+            "  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n" +
+            "  float a = hash21(i), b = hash21(i + vec2(1, 0)), c = hash21(i + vec2(0, 1)), d = hash21(i + vec2(1, 1));\n" +
+            "  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n" +
+            "}\n" +
+            "float fbm5(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * vn(p); p *= 2.03; a *= 0.5; } return s; }\n" +
+            "vec3 srgb(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }\n" +
+            "vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" +
+            "vec2 skyUV(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.1415926); }\n" +
+            "\n" +
+            "vec3 hazeCol(vec3 wp) {\n" +
+            "  vec3 vr = normalize(wp - uCam);\n" +
+            "  float d = length(uCam - wp);\n" +
+            "  float f = 1.0 - exp(-pow(d * uFogD, 1.9));\n" +
+            "  float fwd = max(dot(vr, normalize(uSun)), 0.0);\n" +
+            "  vec3 base = uHazeC * mix(0.32, 1.0, 1.0 - uNight) * (1.0 + 1.15 * uSand);\n" +
+            "  return mix(vec3(0.0), base * (1.0 + 1.9 * pow(fwd, 5.0)), clamp(f, 0.0, 0.97));\n" +
+            "}\n" +
+            "vec3 applyHaze(vec3 col, vec3 wp) {\n" +
+            "  vec3 h = hazeCol(wp);\n" +
+            "  float k = clamp(length(h) / max(length(uHazeC) * mix(0.32, 1.0, 1.0 - uNight), 1e-4), 0.0, 1.0);\n" +
+            "  return col * (1.0 - k) + h;\n" +
+            "}\n" +
+            "\n" +
+            "// ===== ظلال متعددة الطبقات (3 cascades) =====\n" +
+            "float pcfShadow(vec3 wp, vec3 N, float layer) {\n" +
+            "  vec4 sp = uLightVP[int(layer)] * vec4(wp, 1.0);\n" +
+            "  vec3 sc = sp.xyz / sp.w;\n" +
+            "  sc = sc * 0.5 + 0.5;\n" +
+            "  if (sc.z > 1.0 || sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0) return 1.0;\n" +
+            "  float ndl = max(dot(N, normalize(uSun)), 0.0);\n" +
+            "  float bias = mix(0.0035, 0.0008, ndl) / (1.0 + layer * 0.9);\n" +
+            "  float sum = 0.0;\n" +
+            "  float texel = 1.0 / 1024.0;\n" +
+            "  for (int y = -1; y <= 1; y++) {\n" +
+            "    for (int x = -1; x <= 1; x++) {\n" +
+            "      float d = texture(uShadow, vec3(sc.xy + vec2(x, y) * texel, layer)).r;\n" +
+            "      sum += (sc.z - bias > d) ? 0.0 : 1.0;\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return sum / 9.0;\n" +
+            "}\n" +
+            "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
+            "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  float d = length(wp - uCam);\n" +
+            "  float layer = 0.0;\n" +
+            "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
+            "  else if (uCascadeSplit.w > 1.5 && d > uCascadeSplit.y) layer = 1.0;\n" +
+            "  float s = pcfShadow(wp, N, layer);\n" +
+            "  // تنعيم الانتقال بين الطبقات\n" +
+            "  float bandD = layer < 0.5 ? uCascadeSplit.x : (layer < 1.5 ? uCascadeSplit.y : 0.0);\n" +
+            "  if (layer < 1.5 && bandD > 1.0) {\n" +
+            "    float f = smoothstep(bandD * 0.82, bandD, d);\n" +
+            "    if (f > 0.001 && layer + 1.0 < uCascadeSplit.w) {\n" +
+            "      s = mix(s, pcfShadow(wp, N, layer + 1.0), f);\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return mix(1.0, s, 0.94);\n" +
+            "}\n" +
+            "\n" +
+            "// ===== إضاءة بيئية مُصفّاة مسبقاً من الـHDRI =====\n" +
+            "vec3 iblSpec(vec3 R, float rough) {\n" +
+            "  return textureLod(uIBL, R, clamp(rough * 6.0, 0.0, 6.0)).rgb;\n" +
+            "}\n" +
+            "vec3 iblDiff(vec3 N) {\n" +
+            "  // أعلى مستويات الخريطة = إشعاع منتشر تقريبي\n" +
+            "  return textureLod(uIBL, N, 7.0).rgb;\n" +
+            "}\n" +
+            "in vec3 vN; in vec3 vW; in vec3 vCol;\n" +
             "out vec4 oc;\n" +
-            "void main(){\n" +
-            "  vec4 tx=texture(uTex,vUV);\n" +
-            "  if(tx.a<0.34) discard;\n" +
-            "  vec3 base=srgb(tx.rgb)*vT;\n" +
-            "  vec3 L=normalize(uSun);\n" +
-            "  float ndl=0.55+0.45*abs(L.y);\n" +
-            "  vec3 V=normalize(uCam-vW);\n" +
-            "  float back=pow(max(dot(-V,L),0.0),2.5);          // إضاءة خلفية (غروب)\n" +
-            "  vec3 col=base*(uSunC*ndl*0.90+uSkyC*0.55);\n" +
-            "  col+=base*uSunC*back*0.85;\n" +
-            "  col=applyHaze(col,vW);\n" +
-            "  oc=vec4(col,1.0);\n" +
+            "void main() {\n" +
+            "  vec3 N = normalize(vN);\n" +
+            "  vec3 V = normalize(uCam - vW);\n" +
+            "  if (dot(N, V) < 0.0) N = -N;\n" +
+            "  vec3 L = normalize(uSun);\n" +
+            "  float ndl = max(dot(N, L), 0.0);\n" +
+            "  // ريش: شفافية رقيقة عند الأطراف + ضوء خلفي\n" +
+            "  vec3 col = vCol * (uSunC * (0.30 + 0.70 * ndl) * 0.6 + uSkyC * 1.1);\n" +
+            "  float back = pow(max(dot(-V, L), 0.0), 2.0);\n" +
+            "  col += vCol * uSunC * back * 0.5;\n" +
+            "  col = applyHaze(col, vW);\n" +
+            "  oc = vec4(col, 1.0);\n" +
+            "}\n";
+
+    static final String VS_CUBE = "#version 300 es\n" +
+            "uniform vec2 uTexel;\n" +
+            "out vec2 vUV;\n" +
+            "void main() {\n" +
+            "  vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);\n" +
+            "  vUV = p;\n" +
+            "  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n" +
+            "}\n";
+
+    static final String FS_CUBE = "#version 300 es\n" +
+            "precision highp float;\n" +
+            "precision highp sampler2DArray;\n" +
+            "precision highp sampler3D;\n" +
+            "precision highp samplerCube;\n" +
+            "// ===== النظام المشترك: سماء/ضباب + ظلال متعددة الطبقات + IBL =====\n" +
+            "uniform vec3 uSun;        // اتجاه الشمس (وحدة)\n" +
+            "uniform vec3 uSunC;       // لون الشمس × الشدة\n" +
+            "uniform vec3 uSkyC;       // إضاءة السماء المحيطة\n" +
+            "uniform vec3 uHazeC;      // لون الضباب الدافئ\n" +
+            "uniform vec3 uCam;\n" +
+            "uniform float uFogD;\n" +
+            "uniform float uTime;\n" +
+            "uniform float uNight;     // 0 = نهار، 1 = ليل\n" +
+            "uniform float uWet;       // 0 = جاف، 1 = مطر\n" +
+            "uniform float uSand;      // شدة العاصفة الرملية 0..1\n" +
+            "uniform float uBakeK;     // وزن الإضاءة المخبوزة (يقلّ ليلاً)\n" +
+            "uniform mat4 uLightVP[3];\n" +
+            "uniform vec4 uCascadeSplit;      // x,y,z = نهاية كل طبقة (م)، w = العدد\n" +
+            "uniform sampler2DArray uShadow;\n" +
+            "uniform samplerCube uIBL;\n" +
+            "\n" +
+            "const float PI = 3.14159265359;\n" +
+            "\n" +
+            "float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+            "float vn(vec2 p) {\n" +
+            "  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n" +
+            "  float a = hash21(i), b = hash21(i + vec2(1, 0)), c = hash21(i + vec2(0, 1)), d = hash21(i + vec2(1, 1));\n" +
+            "  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n" +
+            "}\n" +
+            "float fbm5(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * vn(p); p *= 2.03; a *= 0.5; } return s; }\n" +
+            "vec3 srgb(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }\n" +
+            "vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" +
+            "vec2 skyUV(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.1415926); }\n" +
+            "\n" +
+            "vec3 hazeCol(vec3 wp) {\n" +
+            "  vec3 vr = normalize(wp - uCam);\n" +
+            "  float d = length(uCam - wp);\n" +
+            "  float f = 1.0 - exp(-pow(d * uFogD, 1.9));\n" +
+            "  float fwd = max(dot(vr, normalize(uSun)), 0.0);\n" +
+            "  vec3 base = uHazeC * mix(0.32, 1.0, 1.0 - uNight) * (1.0 + 1.15 * uSand);\n" +
+            "  return mix(vec3(0.0), base * (1.0 + 1.9 * pow(fwd, 5.0)), clamp(f, 0.0, 0.97));\n" +
+            "}\n" +
+            "vec3 applyHaze(vec3 col, vec3 wp) {\n" +
+            "  vec3 h = hazeCol(wp);\n" +
+            "  float k = clamp(length(h) / max(length(uHazeC) * mix(0.32, 1.0, 1.0 - uNight), 1e-4), 0.0, 1.0);\n" +
+            "  return col * (1.0 - k) + h;\n" +
+            "}\n" +
+            "\n" +
+            "// ===== ظلال متعددة الطبقات (3 cascades) =====\n" +
+            "float pcfShadow(vec3 wp, vec3 N, float layer) {\n" +
+            "  vec4 sp = uLightVP[int(layer)] * vec4(wp, 1.0);\n" +
+            "  vec3 sc = sp.xyz / sp.w;\n" +
+            "  sc = sc * 0.5 + 0.5;\n" +
+            "  if (sc.z > 1.0 || sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0) return 1.0;\n" +
+            "  float ndl = max(dot(N, normalize(uSun)), 0.0);\n" +
+            "  float bias = mix(0.0035, 0.0008, ndl) / (1.0 + layer * 0.9);\n" +
+            "  float sum = 0.0;\n" +
+            "  float texel = 1.0 / 1024.0;\n" +
+            "  for (int y = -1; y <= 1; y++) {\n" +
+            "    for (int x = -1; x <= 1; x++) {\n" +
+            "      float d = texture(uShadow, vec3(sc.xy + vec2(x, y) * texel, layer)).r;\n" +
+            "      sum += (sc.z - bias > d) ? 0.0 : 1.0;\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return sum / 9.0;\n" +
+            "}\n" +
+            "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
+            "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  float d = length(wp - uCam);\n" +
+            "  float layer = 0.0;\n" +
+            "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
+            "  else if (uCascadeSplit.w > 1.5 && d > uCascadeSplit.y) layer = 1.0;\n" +
+            "  float s = pcfShadow(wp, N, layer);\n" +
+            "  // تنعيم الانتقال بين الطبقات\n" +
+            "  float bandD = layer < 0.5 ? uCascadeSplit.x : (layer < 1.5 ? uCascadeSplit.y : 0.0);\n" +
+            "  if (layer < 1.5 && bandD > 1.0) {\n" +
+            "    float f = smoothstep(bandD * 0.82, bandD, d);\n" +
+            "    if (f > 0.001 && layer + 1.0 < uCascadeSplit.w) {\n" +
+            "      s = mix(s, pcfShadow(wp, N, layer + 1.0), f);\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return mix(1.0, s, 0.94);\n" +
+            "}\n" +
+            "\n" +
+            "// ===== إضاءة بيئية مُصفّاة مسبقاً من الـHDRI =====\n" +
+            "vec3 iblSpec(vec3 R, float rough) {\n" +
+            "  return textureLod(uIBL, R, clamp(rough * 6.0, 0.0, 6.0)).rgb;\n" +
+            "}\n" +
+            "vec3 iblDiff(vec3 N) {\n" +
+            "  // أعلى مستويات الخريطة = إشعاع منتشر تقريبي\n" +
+            "  return textureLod(uIBL, N, 7.0).rgb;\n" +
+            "}\n" +
+            "in vec2 vUV;\n" +
+            "uniform sampler2D uSkyTex;\n" +
+            "uniform int uFace;\n" +
+            "uniform float uRough;\n" +
+            "uniform float uGain;\n" +
+            "out vec4 oc;\n" +
+            "vec3 dirForFace(int f, vec2 uv) {\n" +
+            "  if (f == 0) return vec3(1.0, -uv.y, -uv.x);\n" +
+            "  if (f == 1) return vec3(-1.0, -uv.y, uv.x);\n" +
+            "  if (f == 2) return vec3(uv.x, 1.0, uv.y);\n" +
+            "  if (f == 3) return vec3(uv.x, -1.0, -uv.y);\n" +
+            "  if (f == 4) return vec3(uv.x, -uv.y, 1.0);\n" +
+            "  return vec3(-uv.x, -uv.y, -1.0);\n" +
+            "}\n" +
+            "void main() {\n" +
+            "  vec2 uv = vUV * 2.0 - 1.0;\n" +
+            "  vec3 d = normalize(dirForFace(uFace, uv));\n" +
+            "  if (uRough < 0.001) {\n" +
+            "    oc = vec4(srgb(texture(uSkyTex, skyUV(d)).rgb) * uGain, 1.0);\n" +
+            "  } else {\n" +
+            "    // تنعيم مسبق تقريبي: متوسط مخروطي حول الاتجاه (استيراد GGX مبسّط)\n" +
+            "    vec3 sum = vec3(0.0);\n" +
+            "    float wsum = 0.0;\n" +
+            "    float spread = 0.06 + uRough * 0.85;\n" +
+            "    vec3 t = normalize(abs(d.y) < 0.9 ? cross(vec3(0.0, 1.0, 0.0), d) : cross(vec3(1.0, 0.0, 0.0), d));\n" +
+            "    vec3 b = cross(d, t);\n" +
+            "    for (int i = 0; i < 24; i++) {\n" +
+            "      float fi = float(i);\n" +
+            "      float a = fi * 2.39996;\n" +
+            "      float r = sqrt((fi + 0.5) / 24.0) * spread;\n" +
+            "      vec3 dd = normalize(d + t * cos(a) * r + b * sin(a) * r);\n" +
+            "      sum += srgb(texture(uSkyTex, skyUV(dd)).rgb);\n" +
+            "      wsum += 1.0;\n" +
+            "    }\n" +
+            "    oc = vec4(sum / wsum * uGain, 1.0);\n" +
+            "  }\n" +
             "}\n";
 
     static final String VS_POST = "#version 300 es\n" +
+            "uniform vec2 uTexel;\n" +
             "out vec2 vUV;\n" +
-            "void main(){ vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));\n" +
-            "  vUV=p; gl_Position=vec4(p*2.0-1.0,0.0,1.0); }\n";
+            "void main() {\n" +
+            "  vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);\n" +
+            "  vUV = p;\n" +
+            "  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n" +
+            "}\n";
 
-    static final String FS_BRIGHT = "#version 300 es\n" + GLSL_COMMON + GLSL_COMMON +
+    static final String FS_LUM = "#version 300 es\n" +
+            "in vec2 vUV;\n" +
+            "uniform sampler2D uTex;\n" +
+            "uniform vec2 uTexel;\n" +
+            "out vec4 oc;\n" +
+            "void main() {\n" +
+            "  vec3 c = vec3(0.0);\n" +
+            "  c += texture(uTex, vUV + uTexel * vec2(-1, -1)).rgb;\n" +
+            "  c += texture(uTex, vUV + uTexel * vec2(1, -1)).rgb;\n" +
+            "  c += texture(uTex, vUV + uTexel * vec2(-1, 1)).rgb;\n" +
+            "  c += texture(uTex, vUV + uTexel * vec2(1, 1)).rgb;\n" +
+            "  c *= 0.25;\n" +
+            "  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));\n" +
+            "  oc = vec4(l, l, l, 1.0);\n" +
+            "}\n";
+
+    static final String FS_ADAPT = "#version 300 es\n" +
+            "precision highp float;\n" +
+            "precision highp sampler2DArray;\n" +
+            "precision highp sampler3D;\n" +
+            "precision highp samplerCube;\n" +
+            "// ===== النظام المشترك: سماء/ضباب + ظلال متعددة الطبقات + IBL =====\n" +
+            "uniform vec3 uSun;        // اتجاه الشمس (وحدة)\n" +
+            "uniform vec3 uSunC;       // لون الشمس × الشدة\n" +
+            "uniform vec3 uSkyC;       // إضاءة السماء المحيطة\n" +
+            "uniform vec3 uHazeC;      // لون الضباب الدافئ\n" +
+            "uniform vec3 uCam;\n" +
+            "uniform float uFogD;\n" +
+            "uniform float uTime;\n" +
+            "uniform float uNight;     // 0 = نهار، 1 = ليل\n" +
+            "uniform float uWet;       // 0 = جاف، 1 = مطر\n" +
+            "uniform float uSand;      // شدة العاصفة الرملية 0..1\n" +
+            "uniform float uBakeK;     // وزن الإضاءة المخبوزة (يقلّ ليلاً)\n" +
+            "uniform mat4 uLightVP[3];\n" +
+            "uniform vec4 uCascadeSplit;      // x,y,z = نهاية كل طبقة (م)، w = العدد\n" +
+            "uniform sampler2DArray uShadow;\n" +
+            "uniform samplerCube uIBL;\n" +
+            "\n" +
+            "const float PI = 3.14159265359;\n" +
+            "\n" +
+            "float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+            "float vn(vec2 p) {\n" +
+            "  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n" +
+            "  float a = hash21(i), b = hash21(i + vec2(1, 0)), c = hash21(i + vec2(0, 1)), d = hash21(i + vec2(1, 1));\n" +
+            "  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n" +
+            "}\n" +
+            "float fbm5(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * vn(p); p *= 2.03; a *= 0.5; } return s; }\n" +
+            "vec3 srgb(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }\n" +
+            "vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" +
+            "vec2 skyUV(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.1415926); }\n" +
+            "\n" +
+            "vec3 hazeCol(vec3 wp) {\n" +
+            "  vec3 vr = normalize(wp - uCam);\n" +
+            "  float d = length(uCam - wp);\n" +
+            "  float f = 1.0 - exp(-pow(d * uFogD, 1.9));\n" +
+            "  float fwd = max(dot(vr, normalize(uSun)), 0.0);\n" +
+            "  vec3 base = uHazeC * mix(0.32, 1.0, 1.0 - uNight) * (1.0 + 1.15 * uSand);\n" +
+            "  return mix(vec3(0.0), base * (1.0 + 1.9 * pow(fwd, 5.0)), clamp(f, 0.0, 0.97));\n" +
+            "}\n" +
+            "vec3 applyHaze(vec3 col, vec3 wp) {\n" +
+            "  vec3 h = hazeCol(wp);\n" +
+            "  float k = clamp(length(h) / max(length(uHazeC) * mix(0.32, 1.0, 1.0 - uNight), 1e-4), 0.0, 1.0);\n" +
+            "  return col * (1.0 - k) + h;\n" +
+            "}\n" +
+            "\n" +
+            "// ===== ظلال متعددة الطبقات (3 cascades) =====\n" +
+            "float pcfShadow(vec3 wp, vec3 N, float layer) {\n" +
+            "  vec4 sp = uLightVP[int(layer)] * vec4(wp, 1.0);\n" +
+            "  vec3 sc = sp.xyz / sp.w;\n" +
+            "  sc = sc * 0.5 + 0.5;\n" +
+            "  if (sc.z > 1.0 || sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0) return 1.0;\n" +
+            "  float ndl = max(dot(N, normalize(uSun)), 0.0);\n" +
+            "  float bias = mix(0.0035, 0.0008, ndl) / (1.0 + layer * 0.9);\n" +
+            "  float sum = 0.0;\n" +
+            "  float texel = 1.0 / 1024.0;\n" +
+            "  for (int y = -1; y <= 1; y++) {\n" +
+            "    for (int x = -1; x <= 1; x++) {\n" +
+            "      float d = texture(uShadow, vec3(sc.xy + vec2(x, y) * texel, layer)).r;\n" +
+            "      sum += (sc.z - bias > d) ? 0.0 : 1.0;\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return sum / 9.0;\n" +
+            "}\n" +
+            "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
+            "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  float d = length(wp - uCam);\n" +
+            "  float layer = 0.0;\n" +
+            "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
+            "  else if (uCascadeSplit.w > 1.5 && d > uCascadeSplit.y) layer = 1.0;\n" +
+            "  float s = pcfShadow(wp, N, layer);\n" +
+            "  // تنعيم الانتقال بين الطبقات\n" +
+            "  float bandD = layer < 0.5 ? uCascadeSplit.x : (layer < 1.5 ? uCascadeSplit.y : 0.0);\n" +
+            "  if (layer < 1.5 && bandD > 1.0) {\n" +
+            "    float f = smoothstep(bandD * 0.82, bandD, d);\n" +
+            "    if (f > 0.001 && layer + 1.0 < uCascadeSplit.w) {\n" +
+            "      s = mix(s, pcfShadow(wp, N, layer + 1.0), f);\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return mix(1.0, s, 0.94);\n" +
+            "}\n" +
+            "\n" +
+            "// ===== إضاءة بيئية مُصفّاة مسبقاً من الـHDRI =====\n" +
+            "vec3 iblSpec(vec3 R, float rough) {\n" +
+            "  return textureLod(uIBL, R, clamp(rough * 6.0, 0.0, 6.0)).rgb;\n" +
+            "}\n" +
+            "vec3 iblDiff(vec3 N) {\n" +
+            "  // أعلى مستويات الخريطة = إشعاع منتشر تقريبي\n" +
+            "  return textureLod(uIBL, N, 7.0).rgb;\n" +
+            "}\n" +
+            "in vec2 vUV;\n" +
+            "uniform sampler2D uLum;     // 64×64\n" +
+            "uniform sampler2D uPrev;    // 1×1 الإضاءة السابقة\n" +
+            "uniform float uDt;\n" +
+            "uniform float uKey;\n" +
+            "out vec4 oc;\n" +
+            "void main() {\n" +
+            "  float sum = 0.0;\n" +
+            "  for (int y = 0; y < 8; y++) {\n" +
+            "    for (int x = 0; x < 8; x++) {\n" +
+            "      vec2 uv = (vec2(float(x), float(y)) + 0.5) / 8.0;\n" +
+            "      sum += log(max(texture(uLum, uv).r, 0.0008));\n" +
+            "    }\n" +
+            "  }\n" +
+            "  float avgL = exp(sum / 64.0);\n" +
+            "  float target = uKey / max(avgL, 0.0008);\n" +
+            "  float prev = texture(uPrev, vec2(0.5)).r;\n" +
+            "  if (prev < 0.0001) prev = target;\n" +
+            "  // تكيّف بطيء (عين بشرية) — أسرع عند الظلام\n" +
+            "  float k = 1.0 - exp(-uDt * (target < prev ? 2.2 : 1.1));\n" +
+            "  float e = mix(prev, target, k);\n" +
+            "  oc = vec4(clamp(e, 0.22, 6.0));\n" +
+            "}\n";
+
+    static final String FS_SSAO = "#version 300 es\n" +
+            "precision highp float;\n" +
+            "precision highp sampler2DArray;\n" +
+            "precision highp sampler3D;\n" +
+            "precision highp samplerCube;\n" +
+            "// ===== النظام المشترك: سماء/ضباب + ظلال متعددة الطبقات + IBL =====\n" +
+            "uniform vec3 uSun;        // اتجاه الشمس (وحدة)\n" +
+            "uniform vec3 uSunC;       // لون الشمس × الشدة\n" +
+            "uniform vec3 uSkyC;       // إضاءة السماء المحيطة\n" +
+            "uniform vec3 uHazeC;      // لون الضباب الدافئ\n" +
+            "uniform vec3 uCam;\n" +
+            "uniform float uFogD;\n" +
+            "uniform float uTime;\n" +
+            "uniform float uNight;     // 0 = نهار، 1 = ليل\n" +
+            "uniform float uWet;       // 0 = جاف، 1 = مطر\n" +
+            "uniform float uSand;      // شدة العاصفة الرملية 0..1\n" +
+            "uniform float uBakeK;     // وزن الإضاءة المخبوزة (يقلّ ليلاً)\n" +
+            "uniform mat4 uLightVP[3];\n" +
+            "uniform vec4 uCascadeSplit;      // x,y,z = نهاية كل طبقة (م)، w = العدد\n" +
+            "uniform sampler2DArray uShadow;\n" +
+            "uniform samplerCube uIBL;\n" +
+            "\n" +
+            "const float PI = 3.14159265359;\n" +
+            "\n" +
+            "float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+            "float vn(vec2 p) {\n" +
+            "  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n" +
+            "  float a = hash21(i), b = hash21(i + vec2(1, 0)), c = hash21(i + vec2(0, 1)), d = hash21(i + vec2(1, 1));\n" +
+            "  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n" +
+            "}\n" +
+            "float fbm5(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * vn(p); p *= 2.03; a *= 0.5; } return s; }\n" +
+            "vec3 srgb(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }\n" +
+            "vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" +
+            "vec2 skyUV(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.1415926); }\n" +
+            "\n" +
+            "vec3 hazeCol(vec3 wp) {\n" +
+            "  vec3 vr = normalize(wp - uCam);\n" +
+            "  float d = length(uCam - wp);\n" +
+            "  float f = 1.0 - exp(-pow(d * uFogD, 1.9));\n" +
+            "  float fwd = max(dot(vr, normalize(uSun)), 0.0);\n" +
+            "  vec3 base = uHazeC * mix(0.32, 1.0, 1.0 - uNight) * (1.0 + 1.15 * uSand);\n" +
+            "  return mix(vec3(0.0), base * (1.0 + 1.9 * pow(fwd, 5.0)), clamp(f, 0.0, 0.97));\n" +
+            "}\n" +
+            "vec3 applyHaze(vec3 col, vec3 wp) {\n" +
+            "  vec3 h = hazeCol(wp);\n" +
+            "  float k = clamp(length(h) / max(length(uHazeC) * mix(0.32, 1.0, 1.0 - uNight), 1e-4), 0.0, 1.0);\n" +
+            "  return col * (1.0 - k) + h;\n" +
+            "}\n" +
+            "\n" +
+            "// ===== ظلال متعددة الطبقات (3 cascades) =====\n" +
+            "float pcfShadow(vec3 wp, vec3 N, float layer) {\n" +
+            "  vec4 sp = uLightVP[int(layer)] * vec4(wp, 1.0);\n" +
+            "  vec3 sc = sp.xyz / sp.w;\n" +
+            "  sc = sc * 0.5 + 0.5;\n" +
+            "  if (sc.z > 1.0 || sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0) return 1.0;\n" +
+            "  float ndl = max(dot(N, normalize(uSun)), 0.0);\n" +
+            "  float bias = mix(0.0035, 0.0008, ndl) / (1.0 + layer * 0.9);\n" +
+            "  float sum = 0.0;\n" +
+            "  float texel = 1.0 / 1024.0;\n" +
+            "  for (int y = -1; y <= 1; y++) {\n" +
+            "    for (int x = -1; x <= 1; x++) {\n" +
+            "      float d = texture(uShadow, vec3(sc.xy + vec2(x, y) * texel, layer)).r;\n" +
+            "      sum += (sc.z - bias > d) ? 0.0 : 1.0;\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return sum / 9.0;\n" +
+            "}\n" +
+            "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
+            "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  float d = length(wp - uCam);\n" +
+            "  float layer = 0.0;\n" +
+            "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
+            "  else if (uCascadeSplit.w > 1.5 && d > uCascadeSplit.y) layer = 1.0;\n" +
+            "  float s = pcfShadow(wp, N, layer);\n" +
+            "  // تنعيم الانتقال بين الطبقات\n" +
+            "  float bandD = layer < 0.5 ? uCascadeSplit.x : (layer < 1.5 ? uCascadeSplit.y : 0.0);\n" +
+            "  if (layer < 1.5 && bandD > 1.0) {\n" +
+            "    float f = smoothstep(bandD * 0.82, bandD, d);\n" +
+            "    if (f > 0.001 && layer + 1.0 < uCascadeSplit.w) {\n" +
+            "      s = mix(s, pcfShadow(wp, N, layer + 1.0), f);\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return mix(1.0, s, 0.94);\n" +
+            "}\n" +
+            "\n" +
+            "// ===== إضاءة بيئية مُصفّاة مسبقاً من الـHDRI =====\n" +
+            "vec3 iblSpec(vec3 R, float rough) {\n" +
+            "  return textureLod(uIBL, R, clamp(rough * 6.0, 0.0, 6.0)).rgb;\n" +
+            "}\n" +
+            "vec3 iblDiff(vec3 N) {\n" +
+            "  // أعلى مستويات الخريطة = إشعاع منتشر تقريبي\n" +
+            "  return textureLod(uIBL, N, 7.0).rgb;\n" +
+            "}\n" +
+            "in vec2 vUV;\n" +
+            "uniform sampler2D uDepth;\n" +
+            "uniform sampler2D uGBuf;\n" +
+            "uniform mat4 uInvProj;\n" +
+            "uniform mat4 uProj;\n" +
+            "uniform vec2 uTexel;\n" +
+            "uniform float uRadius;\n" +
+            "out vec4 oc;\n" +
+            "\n" +
+            "vec3 viewPos(vec2 uv, float d) {\n" +
+            "  vec4 p = vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);\n" +
+            "  vec4 v = uInvProj * p;\n" +
+            "  return v.xyz / v.w;\n" +
+            "}\n" +
+            "void main() {\n" +
+            "  float d = texture(uDepth, vUV).r;\n" +
+            "  if (d >= 0.9999) { oc = vec4(1.0); return; }\n" +
+            "  vec3 P = viewPos(vUV, d);\n" +
+            "  vec4 g = texture(uGBuf, vUV);\n" +
+            "  vec3 N = normalize(g.xyz * 2.0 - 1.0);\n" +
+            "  float ang = hash21(vUV * 412.0 + uTime) * 6.2831853;\n" +
+            "  vec3 rnd = vec3(cos(ang), sin(ang), 0.55);\n" +
+            "  float radius = uRadius;\n" +
+            "  float occ = 0.0;\n" +
+            "  for (int i = 0; i < 12; i++) {\n" +
+            "    float fi = float(i);\n" +
+            "    float a = fi * 2.39996 + ang;\n" +
+            "    float rad = radius * (0.15 + 0.85 * sqrt((fi + 0.5) / 12.0));\n" +
+            "    float z = 0.25 + 0.75 * (fi / 12.0);\n" +
+            "    vec3 dir = normalize(vec3(cos(a), sin(a), z));\n" +
+            "    vec3 sp = P + dir * rad;\n" +
+            "    vec4 cp = uProj * vec4(sp, 1.0);\n" +
+            "    vec2 suv = (cp.xy / cp.w) * 0.5 + 0.5;\n" +
+            "    if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) continue;\n" +
+            "    float sd = texture(uDepth, suv).r;\n" +
+            "    vec3 spv = viewPos(suv, sd);\n" +
+            "    float rangeOK = smoothstep(0.0, 1.0, radius / max(abs(spv.z - P.z), 0.0001));\n" +
+            "    occ += (spv.z > sp.z + 0.03) ? rangeOK : 0.0;\n" +
+            "    occ += 0.0;\n" +
+            "  }\n" +
+            "  float ao = clamp(1.0 - occ / 12.0 * 1.55, 0.0, 1.0);\n" +
+            "  oc = vec4(ao, ao, ao, 1.0);\n" +
+            "}\n";
+
+    static final String FS_SSR = "#version 300 es\n" +
+            "precision highp float;\n" +
+            "precision highp sampler2DArray;\n" +
+            "precision highp sampler3D;\n" +
+            "precision highp samplerCube;\n" +
+            "// ===== النظام المشترك: سماء/ضباب + ظلال متعددة الطبقات + IBL =====\n" +
+            "uniform vec3 uSun;        // اتجاه الشمس (وحدة)\n" +
+            "uniform vec3 uSunC;       // لون الشمس × الشدة\n" +
+            "uniform vec3 uSkyC;       // إضاءة السماء المحيطة\n" +
+            "uniform vec3 uHazeC;      // لون الضباب الدافئ\n" +
+            "uniform vec3 uCam;\n" +
+            "uniform float uFogD;\n" +
+            "uniform float uTime;\n" +
+            "uniform float uNight;     // 0 = نهار، 1 = ليل\n" +
+            "uniform float uWet;       // 0 = جاف، 1 = مطر\n" +
+            "uniform float uSand;      // شدة العاصفة الرملية 0..1\n" +
+            "uniform float uBakeK;     // وزن الإضاءة المخبوزة (يقلّ ليلاً)\n" +
+            "uniform mat4 uLightVP[3];\n" +
+            "uniform vec4 uCascadeSplit;      // x,y,z = نهاية كل طبقة (م)، w = العدد\n" +
+            "uniform sampler2DArray uShadow;\n" +
+            "uniform samplerCube uIBL;\n" +
+            "\n" +
+            "const float PI = 3.14159265359;\n" +
+            "\n" +
+            "float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+            "float vn(vec2 p) {\n" +
+            "  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n" +
+            "  float a = hash21(i), b = hash21(i + vec2(1, 0)), c = hash21(i + vec2(0, 1)), d = hash21(i + vec2(1, 1));\n" +
+            "  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n" +
+            "}\n" +
+            "float fbm5(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * vn(p); p *= 2.03; a *= 0.5; } return s; }\n" +
+            "vec3 srgb(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }\n" +
+            "vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" +
+            "vec2 skyUV(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.1415926); }\n" +
+            "\n" +
+            "vec3 hazeCol(vec3 wp) {\n" +
+            "  vec3 vr = normalize(wp - uCam);\n" +
+            "  float d = length(uCam - wp);\n" +
+            "  float f = 1.0 - exp(-pow(d * uFogD, 1.9));\n" +
+            "  float fwd = max(dot(vr, normalize(uSun)), 0.0);\n" +
+            "  vec3 base = uHazeC * mix(0.32, 1.0, 1.0 - uNight) * (1.0 + 1.15 * uSand);\n" +
+            "  return mix(vec3(0.0), base * (1.0 + 1.9 * pow(fwd, 5.0)), clamp(f, 0.0, 0.97));\n" +
+            "}\n" +
+            "vec3 applyHaze(vec3 col, vec3 wp) {\n" +
+            "  vec3 h = hazeCol(wp);\n" +
+            "  float k = clamp(length(h) / max(length(uHazeC) * mix(0.32, 1.0, 1.0 - uNight), 1e-4), 0.0, 1.0);\n" +
+            "  return col * (1.0 - k) + h;\n" +
+            "}\n" +
+            "\n" +
+            "// ===== ظلال متعددة الطبقات (3 cascades) =====\n" +
+            "float pcfShadow(vec3 wp, vec3 N, float layer) {\n" +
+            "  vec4 sp = uLightVP[int(layer)] * vec4(wp, 1.0);\n" +
+            "  vec3 sc = sp.xyz / sp.w;\n" +
+            "  sc = sc * 0.5 + 0.5;\n" +
+            "  if (sc.z > 1.0 || sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0) return 1.0;\n" +
+            "  float ndl = max(dot(N, normalize(uSun)), 0.0);\n" +
+            "  float bias = mix(0.0035, 0.0008, ndl) / (1.0 + layer * 0.9);\n" +
+            "  float sum = 0.0;\n" +
+            "  float texel = 1.0 / 1024.0;\n" +
+            "  for (int y = -1; y <= 1; y++) {\n" +
+            "    for (int x = -1; x <= 1; x++) {\n" +
+            "      float d = texture(uShadow, vec3(sc.xy + vec2(x, y) * texel, layer)).r;\n" +
+            "      sum += (sc.z - bias > d) ? 0.0 : 1.0;\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return sum / 9.0;\n" +
+            "}\n" +
+            "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
+            "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  float d = length(wp - uCam);\n" +
+            "  float layer = 0.0;\n" +
+            "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
+            "  else if (uCascadeSplit.w > 1.5 && d > uCascadeSplit.y) layer = 1.0;\n" +
+            "  float s = pcfShadow(wp, N, layer);\n" +
+            "  // تنعيم الانتقال بين الطبقات\n" +
+            "  float bandD = layer < 0.5 ? uCascadeSplit.x : (layer < 1.5 ? uCascadeSplit.y : 0.0);\n" +
+            "  if (layer < 1.5 && bandD > 1.0) {\n" +
+            "    float f = smoothstep(bandD * 0.82, bandD, d);\n" +
+            "    if (f > 0.001 && layer + 1.0 < uCascadeSplit.w) {\n" +
+            "      s = mix(s, pcfShadow(wp, N, layer + 1.0), f);\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return mix(1.0, s, 0.94);\n" +
+            "}\n" +
+            "\n" +
+            "// ===== إضاءة بيئية مُصفّاة مسبقاً من الـHDRI =====\n" +
+            "vec3 iblSpec(vec3 R, float rough) {\n" +
+            "  return textureLod(uIBL, R, clamp(rough * 6.0, 0.0, 6.0)).rgb;\n" +
+            "}\n" +
+            "vec3 iblDiff(vec3 N) {\n" +
+            "  // أعلى مستويات الخريطة = إشعاع منتشر تقريبي\n" +
+            "  return textureLod(uIBL, N, 7.0).rgb;\n" +
+            "}\n" +
+            "in vec2 vUV;\n" +
+            "uniform sampler2D uColor;\n" +
+            "uniform sampler2D uDepth;\n" +
+            "uniform sampler2D uGBuf;\n" +
+            "uniform mat4 uProj;\n" +
+            "uniform mat4 uInvProj;\n" +
+            "uniform vec2 uTexel;\n" +
+            "uniform float uMaxDist;\n" +
+            "out vec4 oc;\n" +
+            "\n" +
+            "vec3 viewPos(vec2 uv, float d) {\n" +
+            "  vec4 p = vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);\n" +
+            "  vec4 v = uInvProj * p;\n" +
+            "  return v.xyz / v.w;\n" +
+            "}\n" +
+            "void main() {\n" +
+            "  float d = texture(uDepth, vUV).r;\n" +
+            "  if (d >= 0.9999) { oc = vec4(0.0); return; }\n" +
+            "  vec4 g = texture(uGBuf, vUV);\n" +
+            "  vec3 N = normalize(g.xyz * 2.0 - 1.0);\n" +
+            "  float packv = g.a * 5.0;\n" +
+            "  float matID = floor(packv);\n" +
+            "  float rgh = fract(packv);\n" +
+            "  // فقط المواد العاكسة: ماء (4)، أسفلت (1)، طلاء (0)\n" +
+            "  if (!(matID > 3.5 || matID < 1.5)) { oc = vec4(0.0); return; }\n" +
+            "  vec3 P = viewPos(vUV, d);\n" +
+            "  vec3 V = normalize(P);\n" +
+            "  vec3 R = refract(-V, N, 0.75);\n" +
+            "  if (length(R) < 0.001) R = reflect(-V, N);\n" +
+            "  R = normalize(mix(R, reflect(-V, N), 0.65));\n" +
+            "  float stepLen = uMaxDist / 18.0;\n" +
+            "  vec3 pos = P + N * 0.05;\n" +
+            "  float hit = 0.0;\n" +
+            "  vec2 hitUV = vec2(0.0);\n" +
+            "  for (int i = 0; i < 18; i++) {\n" +
+            "    pos += R * stepLen;\n" +
+            "    vec4 cp = uProj * vec4(pos, 1.0);\n" +
+            "    if (cp.w <= 0.0) break;\n" +
+            "    vec2 suv = (cp.xy / cp.w) * 0.5 + 0.5;\n" +
+            "    if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) break;\n" +
+            "    float sd = texture(uDepth, suv).r;\n" +
+            "    vec3 spv = viewPos(suv, sd);\n" +
+            "    if (spv.z > pos.z + 0.02 && spv.z < pos.z + 1.4) { hit = 1.0; hitUV = suv; break; }\n" +
+            "  }\n" +
+            "  if (hit < 0.5) { oc = vec4(0.0); return; }\n" +
+            "  vec3 refl = texture(uColor, hitUV).rgb;\n" +
+            "  vec2 edge = smoothstep(0.0, 0.12, hitUV) * smoothstep(1.0, 0.88, hitUV);\n" +
+            "  float fade = clamp(1.0 - length(P) / 260.0, 0.0, 1.0);\n" +
+            "  float conf = edge.x * edge.y * fade * (1.0 - rgh) * (matID > 3.5 ? 1.0 : 0.55);\n" +
+            "  oc = vec4(refl, clamp(conf, 0.0, 1.0));\n" +
+            "}\n";
+
+    static final String FS_COMBINE = "#version 300 es\n" +
+            "in vec2 vUV;\n" +
+            "uniform sampler2D uColor;\n" +
+            "uniform sampler2D uAO;\n" +
+            "uniform sampler2D uSSR;\n" +
+            "uniform float uAOStrength;\n" +
+            "uniform float uSSRStrength;\n" +
+            "out vec4 oc;\n" +
+            "void main() {\n" +
+            "  vec3 c = texture(uColor, vUV).rgb;\n" +
+            "  float ao = texture(uAO, vUV).r;\n" +
+            "  ao = mix(1.0, ao, uAOStrength);\n" +
+            "  vec4 s = texture(uSSR, vUV);\n" +
+            "  // ‏SSR يضاف فوق الانعكاس البيئي بنسبة الثقة\n" +
+            "  c = c * ao + s.rgb * s.a * uSSRStrength;\n" +
+            "  oc = vec4(c, 1.0);\n" +
+            "}\n";
+
+    static final String FS_TAA = "#version 300 es\n" +
+            "precision highp float;\n" +
+            "precision highp sampler2DArray;\n" +
+            "precision highp sampler3D;\n" +
+            "precision highp samplerCube;\n" +
+            "// ===== النظام المشترك: سماء/ضباب + ظلال متعددة الطبقات + IBL =====\n" +
+            "uniform vec3 uSun;        // اتجاه الشمس (وحدة)\n" +
+            "uniform vec3 uSunC;       // لون الشمس × الشدة\n" +
+            "uniform vec3 uSkyC;       // إضاءة السماء المحيطة\n" +
+            "uniform vec3 uHazeC;      // لون الضباب الدافئ\n" +
+            "uniform vec3 uCam;\n" +
+            "uniform float uFogD;\n" +
+            "uniform float uTime;\n" +
+            "uniform float uNight;     // 0 = نهار، 1 = ليل\n" +
+            "uniform float uWet;       // 0 = جاف، 1 = مطر\n" +
+            "uniform float uSand;      // شدة العاصفة الرملية 0..1\n" +
+            "uniform float uBakeK;     // وزن الإضاءة المخبوزة (يقلّ ليلاً)\n" +
+            "uniform mat4 uLightVP[3];\n" +
+            "uniform vec4 uCascadeSplit;      // x,y,z = نهاية كل طبقة (م)، w = العدد\n" +
+            "uniform sampler2DArray uShadow;\n" +
+            "uniform samplerCube uIBL;\n" +
+            "\n" +
+            "const float PI = 3.14159265359;\n" +
+            "\n" +
+            "float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+            "float vn(vec2 p) {\n" +
+            "  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n" +
+            "  float a = hash21(i), b = hash21(i + vec2(1, 0)), c = hash21(i + vec2(0, 1)), d = hash21(i + vec2(1, 1));\n" +
+            "  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n" +
+            "}\n" +
+            "float fbm5(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * vn(p); p *= 2.03; a *= 0.5; } return s; }\n" +
+            "vec3 srgb(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }\n" +
+            "vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" +
+            "vec2 skyUV(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.1415926); }\n" +
+            "\n" +
+            "vec3 hazeCol(vec3 wp) {\n" +
+            "  vec3 vr = normalize(wp - uCam);\n" +
+            "  float d = length(uCam - wp);\n" +
+            "  float f = 1.0 - exp(-pow(d * uFogD, 1.9));\n" +
+            "  float fwd = max(dot(vr, normalize(uSun)), 0.0);\n" +
+            "  vec3 base = uHazeC * mix(0.32, 1.0, 1.0 - uNight) * (1.0 + 1.15 * uSand);\n" +
+            "  return mix(vec3(0.0), base * (1.0 + 1.9 * pow(fwd, 5.0)), clamp(f, 0.0, 0.97));\n" +
+            "}\n" +
+            "vec3 applyHaze(vec3 col, vec3 wp) {\n" +
+            "  vec3 h = hazeCol(wp);\n" +
+            "  float k = clamp(length(h) / max(length(uHazeC) * mix(0.32, 1.0, 1.0 - uNight), 1e-4), 0.0, 1.0);\n" +
+            "  return col * (1.0 - k) + h;\n" +
+            "}\n" +
+            "\n" +
+            "// ===== ظلال متعددة الطبقات (3 cascades) =====\n" +
+            "float pcfShadow(vec3 wp, vec3 N, float layer) {\n" +
+            "  vec4 sp = uLightVP[int(layer)] * vec4(wp, 1.0);\n" +
+            "  vec3 sc = sp.xyz / sp.w;\n" +
+            "  sc = sc * 0.5 + 0.5;\n" +
+            "  if (sc.z > 1.0 || sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0) return 1.0;\n" +
+            "  float ndl = max(dot(N, normalize(uSun)), 0.0);\n" +
+            "  float bias = mix(0.0035, 0.0008, ndl) / (1.0 + layer * 0.9);\n" +
+            "  float sum = 0.0;\n" +
+            "  float texel = 1.0 / 1024.0;\n" +
+            "  for (int y = -1; y <= 1; y++) {\n" +
+            "    for (int x = -1; x <= 1; x++) {\n" +
+            "      float d = texture(uShadow, vec3(sc.xy + vec2(x, y) * texel, layer)).r;\n" +
+            "      sum += (sc.z - bias > d) ? 0.0 : 1.0;\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return sum / 9.0;\n" +
+            "}\n" +
+            "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
+            "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  float d = length(wp - uCam);\n" +
+            "  float layer = 0.0;\n" +
+            "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
+            "  else if (uCascadeSplit.w > 1.5 && d > uCascadeSplit.y) layer = 1.0;\n" +
+            "  float s = pcfShadow(wp, N, layer);\n" +
+            "  // تنعيم الانتقال بين الطبقات\n" +
+            "  float bandD = layer < 0.5 ? uCascadeSplit.x : (layer < 1.5 ? uCascadeSplit.y : 0.0);\n" +
+            "  if (layer < 1.5 && bandD > 1.0) {\n" +
+            "    float f = smoothstep(bandD * 0.82, bandD, d);\n" +
+            "    if (f > 0.001 && layer + 1.0 < uCascadeSplit.w) {\n" +
+            "      s = mix(s, pcfShadow(wp, N, layer + 1.0), f);\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return mix(1.0, s, 0.94);\n" +
+            "}\n" +
+            "\n" +
+            "// ===== إضاءة بيئية مُصفّاة مسبقاً من الـHDRI =====\n" +
+            "vec3 iblSpec(vec3 R, float rough) {\n" +
+            "  return textureLod(uIBL, R, clamp(rough * 6.0, 0.0, 6.0)).rgb;\n" +
+            "}\n" +
+            "vec3 iblDiff(vec3 N) {\n" +
+            "  // أعلى مستويات الخريطة = إشعاع منتشر تقريبي\n" +
+            "  return textureLod(uIBL, N, 7.0).rgb;\n" +
+            "}\n" +
+            "in vec2 vUV;\n" +
+            "uniform sampler2D uCur;\n" +
+            "uniform sampler2D uHist;\n" +
+            "uniform sampler2D uDepth;\n" +
+            "uniform mat4 uInvVP;\n" +
+            "uniform mat4 uPrevVP;\n" +
+            "uniform vec2 uJitter;\n" +
+            "uniform float uBlend;\n" +
+            "uniform float uReset;\n" +
+            "out vec4 oc;\n" +
+            "\n" +
+            "vec3 reproject(vec2 uv) {\n" +
+            "  float d = texture(uDepth, uv).r;\n" +
+            "  vec4 p = vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);\n" +
+            "  vec4 w = uInvVP * p;\n" +
+            "  w /= w.w;\n" +
+            "  vec4 pc = uPrevVP * w;\n" +
+            "  return vec3((pc.xy / max(pc.w, 0.0001)) * 0.5 + 0.5, clamp(pc.w, 0.0, 1.0));\n" +
+            "}\n" +
+            "void main() {\n" +
+            "  vec3 cur = texture(uCur, vUV).rgb;\n" +
+            "  if (uReset > 0.5) { oc = vec4(cur, 1.0); return; }\n" +
+            "  vec3 pr = reproject(vUV);\n" +
+            "  if (pr.x < 0.0 || pr.x > 1.0 || pr.y < 0.0 || pr.y > 1.0) { oc = vec4(cur, 1.0); return; }\n" +
+            "  vec3 hist = texture(uHist, pr.xy).rgb;\n" +
+            "  // حدّ الجوار لمنع الظلال الشبحية\n" +
+            "  vec3 mn = cur, mx = cur;\n" +
+            "  for (int y = -1; y <= 1; y++) {\n" +
+            "    for (int x = -1; x <= 1; x++) {\n" +
+            "      vec3 s = texture(uCur, vUV + vec2(x, y) * 0.0012).rgb;\n" +
+            "      mn = min(mn, s); mx = max(mx, s);\n" +
+            "    }\n" +
+            "  }\n" +
+            "  hist = clamp(hist, mn - 0.02, mx + 0.02);\n" +
+            "  // وزن أقل عند الحركة السريعة\n" +
+            "  float vel = length((pr.xy - vUV) * vec2(1280.0, 720.0));\n" +
+            "  float w = clamp(uBlend / (1.0 + vel * 0.06), 0.05, 0.92);\n" +
+            "  oc = vec4(mix(cur, hist, w), 1.0);\n" +
+            "}\n";
+
+    static final String FS_GOD = "#version 300 es\n" +
+            "precision highp float;\n" +
+            "precision highp sampler2DArray;\n" +
+            "precision highp sampler3D;\n" +
+            "precision highp samplerCube;\n" +
+            "// ===== النظام المشترك: سماء/ضباب + ظلال متعددة الطبقات + IBL =====\n" +
+            "uniform vec3 uSun;        // اتجاه الشمس (وحدة)\n" +
+            "uniform vec3 uSunC;       // لون الشمس × الشدة\n" +
+            "uniform vec3 uSkyC;       // إضاءة السماء المحيطة\n" +
+            "uniform vec3 uHazeC;      // لون الضباب الدافئ\n" +
+            "uniform vec3 uCam;\n" +
+            "uniform float uFogD;\n" +
+            "uniform float uTime;\n" +
+            "uniform float uNight;     // 0 = نهار، 1 = ليل\n" +
+            "uniform float uWet;       // 0 = جاف، 1 = مطر\n" +
+            "uniform float uSand;      // شدة العاصفة الرملية 0..1\n" +
+            "uniform float uBakeK;     // وزن الإضاءة المخبوزة (يقلّ ليلاً)\n" +
+            "uniform mat4 uLightVP[3];\n" +
+            "uniform vec4 uCascadeSplit;      // x,y,z = نهاية كل طبقة (م)، w = العدد\n" +
+            "uniform sampler2DArray uShadow;\n" +
+            "uniform samplerCube uIBL;\n" +
+            "\n" +
+            "const float PI = 3.14159265359;\n" +
+            "\n" +
+            "float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+            "float vn(vec2 p) {\n" +
+            "  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n" +
+            "  float a = hash21(i), b = hash21(i + vec2(1, 0)), c = hash21(i + vec2(0, 1)), d = hash21(i + vec2(1, 1));\n" +
+            "  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n" +
+            "}\n" +
+            "float fbm5(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * vn(p); p *= 2.03; a *= 0.5; } return s; }\n" +
+            "vec3 srgb(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }\n" +
+            "vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" +
+            "vec2 skyUV(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.1415926); }\n" +
+            "\n" +
+            "vec3 hazeCol(vec3 wp) {\n" +
+            "  vec3 vr = normalize(wp - uCam);\n" +
+            "  float d = length(uCam - wp);\n" +
+            "  float f = 1.0 - exp(-pow(d * uFogD, 1.9));\n" +
+            "  float fwd = max(dot(vr, normalize(uSun)), 0.0);\n" +
+            "  vec3 base = uHazeC * mix(0.32, 1.0, 1.0 - uNight) * (1.0 + 1.15 * uSand);\n" +
+            "  return mix(vec3(0.0), base * (1.0 + 1.9 * pow(fwd, 5.0)), clamp(f, 0.0, 0.97));\n" +
+            "}\n" +
+            "vec3 applyHaze(vec3 col, vec3 wp) {\n" +
+            "  vec3 h = hazeCol(wp);\n" +
+            "  float k = clamp(length(h) / max(length(uHazeC) * mix(0.32, 1.0, 1.0 - uNight), 1e-4), 0.0, 1.0);\n" +
+            "  return col * (1.0 - k) + h;\n" +
+            "}\n" +
+            "\n" +
+            "// ===== ظلال متعددة الطبقات (3 cascades) =====\n" +
+            "float pcfShadow(vec3 wp, vec3 N, float layer) {\n" +
+            "  vec4 sp = uLightVP[int(layer)] * vec4(wp, 1.0);\n" +
+            "  vec3 sc = sp.xyz / sp.w;\n" +
+            "  sc = sc * 0.5 + 0.5;\n" +
+            "  if (sc.z > 1.0 || sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0) return 1.0;\n" +
+            "  float ndl = max(dot(N, normalize(uSun)), 0.0);\n" +
+            "  float bias = mix(0.0035, 0.0008, ndl) / (1.0 + layer * 0.9);\n" +
+            "  float sum = 0.0;\n" +
+            "  float texel = 1.0 / 1024.0;\n" +
+            "  for (int y = -1; y <= 1; y++) {\n" +
+            "    for (int x = -1; x <= 1; x++) {\n" +
+            "      float d = texture(uShadow, vec3(sc.xy + vec2(x, y) * texel, layer)).r;\n" +
+            "      sum += (sc.z - bias > d) ? 0.0 : 1.0;\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return sum / 9.0;\n" +
+            "}\n" +
+            "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
+            "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  float d = length(wp - uCam);\n" +
+            "  float layer = 0.0;\n" +
+            "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
+            "  else if (uCascadeSplit.w > 1.5 && d > uCascadeSplit.y) layer = 1.0;\n" +
+            "  float s = pcfShadow(wp, N, layer);\n" +
+            "  // تنعيم الانتقال بين الطبقات\n" +
+            "  float bandD = layer < 0.5 ? uCascadeSplit.x : (layer < 1.5 ? uCascadeSplit.y : 0.0);\n" +
+            "  if (layer < 1.5 && bandD > 1.0) {\n" +
+            "    float f = smoothstep(bandD * 0.82, bandD, d);\n" +
+            "    if (f > 0.001 && layer + 1.0 < uCascadeSplit.w) {\n" +
+            "      s = mix(s, pcfShadow(wp, N, layer + 1.0), f);\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return mix(1.0, s, 0.94);\n" +
+            "}\n" +
+            "\n" +
+            "// ===== إضاءة بيئية مُصفّاة مسبقاً من الـHDRI =====\n" +
+            "vec3 iblSpec(vec3 R, float rough) {\n" +
+            "  return textureLod(uIBL, R, clamp(rough * 6.0, 0.0, 6.0)).rgb;\n" +
+            "}\n" +
+            "vec3 iblDiff(vec3 N) {\n" +
+            "  // أعلى مستويات الخريطة = إشعاع منتشر تقريبي\n" +
+            "  return textureLod(uIBL, N, 7.0).rgb;\n" +
+            "}\n" +
+            "in vec2 vUV;\n" +
+            "uniform sampler2D uDepth;\n" +
+            "uniform sampler2D uColor;\n" +
+            "uniform vec3 uSunScreen;   // xy = موضع الشمس (0..1)، z = الشدة\n" +
+            "uniform vec2 uTexel;\n" +
+            "out vec4 oc;\n" +
+            "void main() {\n" +
+            "  vec2 dir = (uSunScreen.xy - vUV) / 26.0;\n" +
+            "  vec2 uv = vUV;\n" +
+            "  vec3 sum = vec3(0.0);\n" +
+            "  float wsum = 0.0;\n" +
+            "  for (int i = 0; i < 26; i++) {\n" +
+            "    uv += dir;\n" +
+            "    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) break;\n" +
+            "    float d = texture(uDepth, uv).r;\n" +
+            "    // السماء فقط تُنتج أشعة\n" +
+            "    float isSky = smoothstep(0.9993, 1.0, d);\n" +
+            "    vec3 c = texture(uColor, uv).rgb;\n" +
+            "    float w = isSky * (0.35 + 0.65 * pow(1.0 - float(i) / 26.0, 1.6));\n" +
+            "    sum += min(c, vec3(6.0)) * w;\n" +
+            "    wsum += w;\n" +
+            "  }\n" +
+            "  vec3 shafts = wsum > 0.001 ? sum / wsum : vec3(0.0);\n" +
+            "  oc = vec4(shafts * uSunScreen.z, 1.0);\n" +
+            "}\n";
+
+    static final String FS_BRIGHT = "#version 300 es\n" +
             "in vec2 vUV;\n" +
             "uniform sampler2D uTex;\n" +
             "uniform float uThresh;\n" +
             "out vec4 oc;\n" +
-            "void main(){\n" +
-            "  vec3 c=texture(uTex,vUV).rgb;\n" +
-            "  float l=max(max(c.r,c.g),c.b);\n" +
-            "  float w=max(l-uThresh,0.0)/max(l,1e-4);\n" +
-            "  oc=vec4(c*w,1.0);\n" +
+            "void main() {\n" +
+            "  vec3 c = texture(uTex, vUV).rgb;\n" +
+            "  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));\n" +
+            "  float w = smoothstep(uThresh, uThresh * 2.2, l);\n" +
+            "  oc = vec4(c * w, 1.0);\n" +
             "}\n";
 
-    static final String FS_BLUR = "#version 300 es\n" + GLSL_COMMON + GLSL_COMMON +
+    static final String FS_COPY = "#version 300 es\n" +
+            "in vec2 vUV;\n" +
+            "uniform sampler2D uTex;\n" +
+            "out vec4 oc;\n" +
+            "void main() { oc = vec4(texture(uTex, vUV).rgb, 1.0); }\n";
+
+    static final String FS_EMPTY = "#version 300 es\n" +
+            "void main() { }\n";
+
+    static final String FS_BLUR = "#version 300 es\n" +
             "in vec2 vUV;\n" +
             "uniform sampler2D uTex;\n" +
             "uniform vec2 uDir;\n" +
             "out vec4 oc;\n" +
-            "void main(){\n" +
-            "  vec3 s=texture(uTex,vUV).rgb*0.2270;\n" +
-            "  s+=texture(uTex,vUV+uDir*1.3846).rgb*0.3162;\n" +
-            "  s+=texture(uTex,vUV-uDir*1.3846).rgb*0.3162;\n" +
-            "  s+=texture(uTex,vUV+uDir*3.2308).rgb*0.0703;\n" +
-            "  s+=texture(uTex,vUV-uDir*3.2308).rgb*0.0703;\n" +
-            "  oc=vec4(s,1.0);\n" +
+            "void main() {\n" +
+            "  vec3 sum = texture(uTex, vUV).rgb * 0.227;\n" +
+            "  sum += (texture(uTex, vUV + uDir * 1.3846).rgb + texture(uTex, vUV - uDir * 1.3846).rgb) * 0.316;\n" +
+            "  sum += (texture(uTex, vUV + uDir * 3.2308).rgb + texture(uTex, vUV - uDir * 3.2308).rgb) * 0.070;\n" +
+            "  oc = vec4(sum, 1.0);\n" +
             "}\n";
 
-    static final String FS_POST = "#version 300 es\n" + GLSL_COMMON + GLSL_COMMON +
+    static final String FS_FINAL = "#version 300 es\n" +
+            "precision highp float;\n" +
+            "precision highp sampler2DArray;\n" +
+            "precision highp sampler3D;\n" +
+            "precision highp samplerCube;\n" +
+            "// ===== النظام المشترك: سماء/ضباب + ظلال متعددة الطبقات + IBL =====\n" +
+            "uniform vec3 uSun;        // اتجاه الشمس (وحدة)\n" +
+            "uniform vec3 uSunC;       // لون الشمس × الشدة\n" +
+            "uniform vec3 uSkyC;       // إضاءة السماء المحيطة\n" +
+            "uniform vec3 uHazeC;      // لون الضباب الدافئ\n" +
+            "uniform vec3 uCam;\n" +
+            "uniform float uFogD;\n" +
+            "uniform float uTime;\n" +
+            "uniform float uNight;     // 0 = نهار، 1 = ليل\n" +
+            "uniform float uWet;       // 0 = جاف، 1 = مطر\n" +
+            "uniform float uSand;      // شدة العاصفة الرملية 0..1\n" +
+            "uniform float uBakeK;     // وزن الإضاءة المخبوزة (يقلّ ليلاً)\n" +
+            "uniform mat4 uLightVP[3];\n" +
+            "uniform vec4 uCascadeSplit;      // x,y,z = نهاية كل طبقة (م)، w = العدد\n" +
+            "uniform sampler2DArray uShadow;\n" +
+            "uniform samplerCube uIBL;\n" +
+            "\n" +
+            "const float PI = 3.14159265359;\n" +
+            "\n" +
+            "float hash21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+            "float vn(vec2 p) {\n" +
+            "  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);\n" +
+            "  float a = hash21(i), b = hash21(i + vec2(1, 0)), c = hash21(i + vec2(0, 1)), d = hash21(i + vec2(1, 1));\n" +
+            "  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n" +
+            "}\n" +
+            "float fbm5(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * vn(p); p *= 2.03; a *= 0.5; } return s; }\n" +
+            "vec3 srgb(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }\n" +
+            "vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" +
+            "vec2 skyUV(vec3 d) { return vec2(atan(d.z, d.x) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.1415926); }\n" +
+            "\n" +
+            "vec3 hazeCol(vec3 wp) {\n" +
+            "  vec3 vr = normalize(wp - uCam);\n" +
+            "  float d = length(uCam - wp);\n" +
+            "  float f = 1.0 - exp(-pow(d * uFogD, 1.9));\n" +
+            "  float fwd = max(dot(vr, normalize(uSun)), 0.0);\n" +
+            "  vec3 base = uHazeC * mix(0.32, 1.0, 1.0 - uNight) * (1.0 + 1.15 * uSand);\n" +
+            "  return mix(vec3(0.0), base * (1.0 + 1.9 * pow(fwd, 5.0)), clamp(f, 0.0, 0.97));\n" +
+            "}\n" +
+            "vec3 applyHaze(vec3 col, vec3 wp) {\n" +
+            "  vec3 h = hazeCol(wp);\n" +
+            "  float k = clamp(length(h) / max(length(uHazeC) * mix(0.32, 1.0, 1.0 - uNight), 1e-4), 0.0, 1.0);\n" +
+            "  return col * (1.0 - k) + h;\n" +
+            "}\n" +
+            "\n" +
+            "// ===== ظلال متعددة الطبقات (3 cascades) =====\n" +
+            "float pcfShadow(vec3 wp, vec3 N, float layer) {\n" +
+            "  vec4 sp = uLightVP[int(layer)] * vec4(wp, 1.0);\n" +
+            "  vec3 sc = sp.xyz / sp.w;\n" +
+            "  sc = sc * 0.5 + 0.5;\n" +
+            "  if (sc.z > 1.0 || sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0) return 1.0;\n" +
+            "  float ndl = max(dot(N, normalize(uSun)), 0.0);\n" +
+            "  float bias = mix(0.0035, 0.0008, ndl) / (1.0 + layer * 0.9);\n" +
+            "  float sum = 0.0;\n" +
+            "  float texel = 1.0 / 1024.0;\n" +
+            "  for (int y = -1; y <= 1; y++) {\n" +
+            "    for (int x = -1; x <= 1; x++) {\n" +
+            "      float d = texture(uShadow, vec3(sc.xy + vec2(x, y) * texel, layer)).r;\n" +
+            "      sum += (sc.z - bias > d) ? 0.0 : 1.0;\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return sum / 9.0;\n" +
+            "}\n" +
+            "/** 1 = مضاء بالكامل، 0 = في الظل. يختار الطبقة حسب المسافة. */\n" +
+            "float sunShadow(vec3 wp, vec3 N) {\n" +
+            "  float d = length(wp - uCam);\n" +
+            "  float layer = 0.0;\n" +
+            "  if (uCascadeSplit.w > 2.5 && d > uCascadeSplit.z) layer = 2.0;\n" +
+            "  else if (uCascadeSplit.w > 1.5 && d > uCascadeSplit.y) layer = 1.0;\n" +
+            "  float s = pcfShadow(wp, N, layer);\n" +
+            "  // تنعيم الانتقال بين الطبقات\n" +
+            "  float bandD = layer < 0.5 ? uCascadeSplit.x : (layer < 1.5 ? uCascadeSplit.y : 0.0);\n" +
+            "  if (layer < 1.5 && bandD > 1.0) {\n" +
+            "    float f = smoothstep(bandD * 0.82, bandD, d);\n" +
+            "    if (f > 0.001 && layer + 1.0 < uCascadeSplit.w) {\n" +
+            "      s = mix(s, pcfShadow(wp, N, layer + 1.0), f);\n" +
+            "    }\n" +
+            "  }\n" +
+            "  return mix(1.0, s, 0.94);\n" +
+            "}\n" +
+            "\n" +
+            "// ===== إضاءة بيئية مُصفّاة مسبقاً من الـHDRI =====\n" +
+            "vec3 iblSpec(vec3 R, float rough) {\n" +
+            "  return textureLod(uIBL, R, clamp(rough * 6.0, 0.0, 6.0)).rgb;\n" +
+            "}\n" +
+            "vec3 iblDiff(vec3 N) {\n" +
+            "  // أعلى مستويات الخريطة = إشعاع منتشر تقريبي\n" +
+            "  return textureLod(uIBL, N, 7.0).rgb;\n" +
+            "}\n" +
             "in vec2 vUV;\n" +
-            "uniform sampler2D uTex,uBloom;\n" +
-            "uniform float uExpo,uBloomAmt,uBlur,uVig,uGrain,uSat;\n" +
-            "uniform vec3 uSunScreen;\n" +
+            "uniform sampler2D uColor;\n" +
+            "uniform sampler2D uBloom;\n" +
+            "uniform sampler2D uGod;\n" +
+            "uniform sampler2D uExposure;    // 1×1\n" +
+            "uniform sampler2D uDepth;\n" +
+            "uniform sampler3D uLUT;         // 3D 16³\n" +
+            "uniform vec2 uTexel;\n" +
+            "uniform mat4 uProj;\n" +
+            "uniform vec3 uSunScreen;       // xy موضع، z شدة\n" +
+            "uniform vec4 uParams;          // x=bloom, y=god, z=defocus dist, w=CA\n" +
+            "uniform vec4 uParams2;         // x=vignette, y=grain, z=sat, w=speedBlur\n" +
+            "uniform vec4 uParams3;         // x=مسافة التركيز، y=مدى العمق، z=أقصى CoC\n" +
+            "uniform mat4 uInvProj;\n" +
             "out vec4 oc;\n" +
-            "void main(){\n" +
-            "  vec2 dir=(vUV-vec2(0.5))*uBlur;\n" +
-            "  vec3 c=vec3(0.0);\n" +
-            "  float wsum=0.0;\n" +
-            "  for(int i=0;i<7;i++){\n" +
-            "    float t=float(i)/6.0;\n" +
-            "    float w=1.0-t*0.65;\n" +
-            "    c+=texture(uTex,vUV-dir*t).rgb*w;\n" +
-            "    wsum+=w;\n" +
+            "\n" +
+            "// عمق ميداني سينمائي: 8 نقاط على قرص\n" +
+            "vec3 depthOfField(vec2 uv, float coc) {\n" +
+            "  if (coc < 0.0015) return texture(uColor, uv).rgb;\n" +
+            "  vec3 sum = texture(uColor, uv).rgb;\n" +
+            "  float wsum = 1.0;\n" +
+            "  float radius = coc * 14.0;\n" +
+            "  for (int i = 0; i < 8; i++) {\n" +
+            "    float a = float(i) * 0.7853982 + 0.4;\n" +
+            "    vec2 o = vec2(cos(a), sin(a)) * radius * uTexel;\n" +
+            "    sum += texture(uColor, uv + o).rgb;\n" +
+            "    wsum += 1.0;\n" +
             "  }\n" +
-            "  c/=wsum;\n" +
-            "  c+=texture(uBloom,vUV).rgb*uBloomAmt;\n" +
-            "  // شعلة عدسة من موضع الشمس على الشاشة\n" +
-            "  if(uSunScreen.z>0.001){\n" +
-            "    vec2 asp=vec2(1.0);\n" +
-            "    vec2 d=(vUV-uSunScreen.xy);\n" +
-            "    float r=length(d);\n" +
-            "    float halo=exp(-r*9.0)*0.55+exp(-r*2.4)*0.16;\n" +
-            "    c+=uSunScreen.z*uSunScreen.z*(vec3(1.0,0.72,0.44)*halo);\n" +
-            "    vec2 g=-d*1.7;\n" +
-            "    float gr=length(vUV-(uSunScreen.xy+g));\n" +
-            "    c+=uSunScreen.z*vec3(0.55,0.75,1.0)*exp(-gr*26.0)*0.10;\n" +
-            "    vec2 g2=-d*2.9;\n" +
-            "    float gr2=length(vUV-(uSunScreen.xy+g2));\n" +
-            "    c+=uSunScreen.z*vec3(1.0,0.55,0.35)*exp(-gr2*34.0)*0.07;\n" +
+            "  return sum / wsum;\n" +
+            "}\n" +
+            "void main() {\n" +
+            "  float expo = texture(uExposure, vec2(0.5)).r;\n" +
+            "  float depth = texture(uDepth, vUV).r;\n" +
+            "  // ‏CoC من عمق المشهد الحقيقي\n" +
+            "  vec4 vp = uInvProj * vec4(vUV * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);\n" +
+            "  float viewZ = vp.z / max(vp.w, 0.0001);\n" +
+            "  float coc = clamp(abs(-viewZ - uParams3.x) / max(uParams3.y, 0.01), 0.0, 1.0) * uParams3.z;\n" +
+            "\n" +
+            "  // ضباب حركة شعاعي (سرعة)\n" +
+            "  vec2 fromC = vUV - 0.5;\n" +
+            "  vec3 col = vec3(0.0);\n" +
+            "  float blurAmt = uParams2.w;\n" +
+            "  if (blurAmt > 0.0005) {\n" +
+            "    float wsum = 0.0;\n" +
+            "    for (int i = 0; i < 6; i++) {\n" +
+            "      float t = float(i) / 5.0;\n" +
+            "      vec2 uv = vUV - fromC * blurAmt * t * (0.35 + 0.65 * depth);\n" +
+            "      float w = 1.0 - t * 0.55;\n" +
+            "      col += texture(uColor, uv).rgb * w;\n" +
+            "      wsum += w;\n" +
+            "    }\n" +
+            "    col /= wsum;\n" +
+            "  } else {\n" +
+            "    col = depthOfField(vUV, coc);\n" +
             "  }\n" +
-            "  c*=uExpo;\n" +
-            "  c=aces(c);\n" +
-            "  float l=dot(c,vec3(0.299,0.587,0.114));\n" +
-            "  c=mix(vec3(l),c,uSat);\n" +
-            "  c=mix(c,c*vec3(1.04,1.00,0.95),0.6);              // تدرّج دافئ\n" +
-            "  vec2 vv=(vUV-0.5)*2.0;\n" +
-            "  float vig=1.0-dot(vv,vv)*uVig;\n" +
-            "  c*=clamp(vig,0.0,1.0);\n" +
-            "  float g=fract(sin(dot(vUV*vec2(1234.5,7654.3),vec2(12.9898,78.233)))*43758.5453);\n" +
-            "  c+=(g-0.5)*uGrain;\n" +
-            "  oc=vec4(pow(max(c,0.0),vec3(1.0/2.2)),1.0);\n" +
+            "\n" +
+            "  // انحراف لوني (chromatic aberration) حسب البعد عن المركز\n" +
+            "  float ca = uParams.w * dot(fromC, fromC);\n" +
+            "  if (ca > 0.0002) {\n" +
+            "    col.r = mix(col.r, texture(uColor, vUV + fromC * ca).r, 0.65);\n" +
+            "    col.b = mix(col.b, texture(uColor, vUV - fromC * ca).b, 0.65);\n" +
+            "  }\n" +
+            "\n" +
+            "  // بلوم + أشعة الشمس الحجمية + هالة عدسة\n" +
+            "  vec3 bloom = texture(uBloom, vUV).rgb;\n" +
+            "  col += bloom * uParams.x;\n" +
+            "  vec3 god = texture(uGod, vUV * 0.5).rgb;\n" +
+            "  col += god * uParams.y;\n" +
+            "  if (uSunScreen.z > 0.001) {\n" +
+            "    vec2 sp = uSunScreen.xy;\n" +
+            "    float d = length((vUV - sp) * vec2(1.0, 1.6));\n" +
+            "    // أشباح العدسة\n" +
+            "    for (int i = 0; i < 3; i++) {\n" +
+            "      float k = 0.55 + float(i) * 0.55;\n" +
+            "      vec2 gp = sp + (vec2(0.5) - sp) * (1.0 + k * 2.2) * 1.0;\n" +
+            "      float gd = length((vUV - gp) * vec2(1.0, 1.7));\n" +
+            "      float ring = smoothstep(0.048, 0.030, gd) * smoothstep(0.006, 0.020, gd);\n" +
+            "      float ghost = (smoothstep(0.026, 0.0, gd) * 0.55 + ring * 0.45) * 0.020 * (1.0 - float(i) * 0.26);\n" +
+            "      col += vec3(1.0, 0.72, 0.38) * ghost * uSunScreen.z * 2.4;\n" +
+            "    }\n" +
+            "    float halo = exp(-d * 6.5) * 0.16 + exp(-d * 22.0) * 0.35;\n" +
+            "    col += vec3(1.0, 0.74, 0.42) * halo * uSunScreen.z;\n" +
+            "  }\n" +
+            "\n" +
+            "  col *= expo;\n" +
+            "\n" +
+            "  // ===== تدريج لوني عبر LUT ثلاثي الأبعاد (16³) =====\n" +
+            "  vec3 c01 = clamp(aces(col), 0.0, 1.0);\n" +
+            "  vec3 lut = texture(uLUT, c01).rgb;\n" +
+            "  col = mix(c01, lut, 0.85);\n" +
+            "\n" +
+            "  // تشبّع\n" +
+            "  float l = dot(col, vec3(0.2126, 0.7152, 0.0722));\n" +
+            "  col = mix(vec3(l), col, uParams2.z);\n" +
+            "  // فينييت\n" +
+            "  float vig = 1.0 - uParams2.x * dot(fromC, fromC) * 1.35;\n" +
+            "  col *= clamp(vig, 0.0, 1.0);\n" +
+            "  // حبيبات فيلم\n" +
+            "  float g = hash21(vUV * vec2(1920.0, 1080.0) + uTime * 60.0) - 0.5;\n" +
+            "  col += g * uParams2.y;\n" +
+            "  // تصحيح غاما\n" +
+            "  col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));\n" +
+            "  oc = vec4(col, 1.0);\n" +
+            "}\n";
+
+    static final String FS_FXAA = "#version 300 es\n" +
+            "in vec2 vUV;\n" +
+            "uniform sampler2D uTex;\n" +
+            "uniform vec2 uTexel;\n" +
+            "out vec4 oc;\n" +
+            "float lum(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }\n" +
+            "void main() {\n" +
+            "  vec3 rgbNW = texture(uTex, vUV + vec2(-1.0, -1.0) * uTexel).rgb;\n" +
+            "  vec3 rgbNE = texture(uTex, vUV + vec2(1.0, -1.0) * uTexel).rgb;\n" +
+            "  vec3 rgbSW = texture(uTex, vUV + vec2(-1.0, 1.0) * uTexel).rgb;\n" +
+            "  vec3 rgbSE = texture(uTex, vUV + vec2(1.0, 1.0) * uTexel).rgb;\n" +
+            "  vec3 rgbM = texture(uTex, vUV).rgb;\n" +
+            "  float lNW = lum(rgbNW), lNE = lum(rgbNE), lSW = lum(rgbSW), lSE = lum(rgbSE), lM = lum(rgbM);\n" +
+            "  float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));\n" +
+            "  float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));\n" +
+            "  float range = lMax - lMin;\n" +
+            "  if (range < 0.055) { oc = vec4(rgbM, 1.0); return; }\n" +
+            "  vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), ((lNW + lSW) - (lNE + lSE)));\n" +
+            "  float reduce = max((lNW + lNE + lSW + lSE) * 0.25 * 0.125, 1.0 / 128.0);\n" +
+            "  float rcpMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + reduce);\n" +
+            "  dir = clamp(dir * rcpMin, vec2(-8.0), vec2(8.0)) * uTexel;\n" +
+            "  vec3 a = 0.5 * (texture(uTex, vUV + dir * (1.0 / 3.0 - 0.5)).rgb + texture(uTex, vUV + dir * (2.0 / 3.0 - 0.5)).rgb);\n" +
+            "  vec3 b = a * 0.5 + 0.25 * (texture(uTex, vUV + dir * -0.5).rgb + texture(uTex, vUV + dir * 0.5).rgb);\n" +
+            "  float lB = lum(b);\n" +
+            "  oc = vec4((lB < lMin || lB > lMax) ? a : b, 1.0);\n" +
             "}\n";
 
     /** تصدير الشيدرات الحقيقية لاختبارها في WebGL (مرآة مطابقة لما يعمل على الجهاز). */
@@ -610,6 +2854,21 @@ public class Renderer implements GLSurfaceView.Renderer {
                 + "\n==VS_SKY==\n" + VS_SKY + "\n==FS_SKY==\n" + FS_SKY
                 + "\n==VS_CAR==\n" + VS_CAR + "\n==FS_CAR==\n" + FS_CAR
                 + "\n==VS_MAIN==\n" + VS_MAIN + "\n==FS_MAIN==\n" + FS_MAIN + "\n";
+    }
+
+    static int compileDepth(String vs) {
+        int v = GLES30.glCreateShader(GLES30.GL_VERTEX_SHADER);
+        GLES30.glShaderSource(v, vs); GLES30.glCompileShader(v);
+        int[] ok = new int[1];
+        GLES30.glGetShaderiv(v, GLES30.GL_COMPILE_STATUS, ok, 0);
+        if (ok[0] == 0) throw new RuntimeException("vsc: " + GLES30.glGetShaderInfoLog(v));
+        int p = GLES30.glCreateProgram();
+        GLES30.glAttachShader(p, v);
+        GLES30.glLinkProgram(p);
+        GLES30.glGetProgramiv(p, GLES30.GL_LINK_STATUS, ok, 0);
+        if (ok[0] == 0) throw new RuntimeException("link: " + GLES30.glGetProgramInfoLog(p));
+        GLES30.glDeleteShader(v);
+        return p;
     }
 
     static int compile(String vs, String fs) {
@@ -743,24 +3002,27 @@ public class Renderer implements GLSurfaceView.Renderer {
         wShoreHalf = GLES30.glGetUniformLocation(progWater, "uShoreHalf");
         wDeep = GLES30.glGetUniformLocation(progWater, "uDeepC");
         wShallow = GLES30.glGetUniformLocation(progWater, "uShallowC");
+        progShadow = compile(VS_SHADOW, FS_EMPTY);
+        progCube = compile(VS_CUBE, FS_CUBE);
+        progLum = compile(VS_POST, FS_LUM);
+        progAdapt = compile(VS_POST, FS_ADAPT);
+        progSsaoObj = compile(VS_POST, FS_SSAO);
+        progSsr = compile(VS_POST, FS_SSR);
+        progCombine = compile(VS_POST, FS_COMBINE);
+        progTaa = compile(VS_POST, FS_TAA);
+        progGod = compile(VS_POST, FS_GOD);
         progBright = compile(VS_POST, FS_BRIGHT);
-        brTex = GLES30.glGetUniformLocation(progBright, "uTex");
-        brThresh = GLES30.glGetUniformLocation(progBright, "uThresh");
+        progCopy = compile(VS_POST, FS_COPY);
         progBlur = compile(VS_POST, FS_BLUR);
-        blTex = GLES30.glGetUniformLocation(progBlur, "uTex");
-        blDir = GLES30.glGetUniformLocation(progBlur, "uDir");
-        progPost = compile(VS_POST, FS_POST);
-        poTex = GLES30.glGetUniformLocation(progPost, "uTex");
-        poBloom = GLES30.glGetUniformLocation(progPost, "uBloom");
-        poExpo = GLES30.glGetUniformLocation(progPost, "uExpo");
-        poBloomAmt = GLES30.glGetUniformLocation(progPost, "uBloomAmt");
-        poBlur = GLES30.glGetUniformLocation(progPost, "uBlur");
-        poVig = GLES30.glGetUniformLocation(progPost, "uVig");
-        poGrain = GLES30.glGetUniformLocation(progPost, "uGrain");
-        poSat = GLES30.glGetUniformLocation(progPost, "uSat");
-        poSunScreen = GLES30.glGetUniformLocation(progPost, "uSunScreen");
+        progFinal = compile(VS_POST, FS_FINAL);
+        progFxaa = compile(VS_POST, FS_FXAA);
+        progRain = compile(VS_RAIN, FS_RAIN);
+        progBird = compile(VS_BIRD, FS_BIRD);
+        progPost = progFinal;
         buildWater();
         buildShoreTex();
+        buildRain();
+        buildBirds();
         createFBOs(wpx, hpx);
     }
 
@@ -812,69 +3074,278 @@ public class Renderer implements GLSurfaceView.Renderer {
         } catch (Throwable ignored) { }
     }
 
-    /** FBO الإضاءة العالية (RGBA16F) + نصفتا بلوم بدقة الربع. */
-    void createFBOs(int w, int h) {
-        if (w <= 0 || h <= 0) return;
-        releaseFBOs();
+    /* ================= إنشاء المخازن ================= */
+    int mkTex(int w, int h, int internal, int format, int type) {
         int[] o = new int[1];
-        GLES30.glGenFramebuffers(1, o, 0); hdrFbo = o[0];
-        GLES30.glGenTextures(1, o, 0); hdrColor = o[0];
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hdrColor);
-        GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F, w, h, 0,
-                GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, null);
+        GLES30.glGenTextures(1, o, 0);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, o[0]);
+        GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, internal, w, h, 0, format, type, null);
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR);
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR);
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE);
         GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE);
-        int[] rb = new int[1];
-        GLES30.glGenRenderbuffers(1, rb, 0); hdrDepth = rb[0];
-        GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, hdrDepth);
-        GLES30.glRenderbufferStorage(GLES30.GL_RENDERBUFFER, GLES30.GL_DEPTH_COMPONENT24, w, h);
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, hdrFbo);
-        GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
-                GLES30.GL_TEXTURE_2D, hdrColor, 0);
-        GLES30.glFramebufferRenderbuffer(GLES30.GL_FRAMEBUFFER, GLES30.GL_DEPTH_ATTACHMENT,
-                GLES30.GL_RENDERBUFFER, hdrDepth);
-        int stF = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER);
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
-        if (stF != GLES30.GL_FRAMEBUFFER_COMPLETE) {
-            // احتياط: RGBA8 لو الجهاز لا يدعم 16F
+        return o[0];
+    }
+
+    int mkFbo(int... texs) {
+        int[] o = new int[1];
+        GLES30.glGenFramebuffers(1, o, 0);
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, o[0]);
+        for (int i = 0; i < texs.length; i++) {
+            GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER,
+                    GLES30.GL_COLOR_ATTACHMENT0 + i, GLES30.GL_TEXTURE_2D, texs[i], 0);
+        }
+        return o[0];
+    }
+
+    boolean fboOK() {
+        return GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) == GLES30.GL_FRAMEBUFFER_COMPLETE;
+    }
+
+    /** مخزن المشهد: لون HDR + G-Buffer (عمق للظلال/SSAO/SSR/DOF) — مع MSAA اختياري. */
+    void createFBOs(int w, int h) {
+        if (w <= 0 || h <= 0) return;
+        releaseFBOs();
+        wpx = w; hpx = h;
+        int hw = Math.max(2, w / 2), hh = Math.max(2, h / 2);
+        int qw = Math.max(2, w / 4), qh = Math.max(2, h / 4);
+
+        // VAO لرباعي ملء الشاشة
+        int[] va = new int[1];
+        GLES30.glGenVertexArrays(1, va, 0);
+        quadVao = va[0];
+
+        // --- لون HDR + G-buffer + عمق كنسيج
+        hdrColor = mkTex(w, h, GLES30.GL_RGBA16F, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT);
+        gbufTex = mkTex(w, h, GLES30.GL_RGBA8, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE);
+        hdrDepthTex = mkTex(w, h, GLES30.GL_DEPTH_COMPONENT24, GLES30.GL_DEPTH_COMPONENT, GLES30.GL_UNSIGNED_INT);
+        hdrFbo = mkFbo(hdrColor, gbufTex);
+        GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_DEPTH_ATTACHMENT,
+                GLES30.GL_TEXTURE_2D, hdrDepthTex, 0);
+        boolean ok = fboOK();
+        if (!ok) {
+            // بديل: RGBA8 للون (أجهزة بلا تصيير عائم)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hdrColor);
             GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA, w, h, 0,
                     GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null);
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, hdrFbo);
-            GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
-                    GLES30.GL_TEXTURE_2D, hdrColor, 0);
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+            ok = fboOK();
         }
-        int bw = Math.max(2, w / 4), bh = Math.max(2, h / 4);
-        int[] texs = new int[2], fbs = new int[2];
-        GLES30.glGenTextures(2, texs, 0);
-        GLES30.glGenFramebuffers(2, fbs, 0);
-        bloomTexA = texs[0]; bloomTexB = texs[1];
-        bloomFboA = fbs[0]; bloomFboB = fbs[1];
-        for (int i = 0; i < 2; i++) {
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texs[i]);
-            GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, bw, bh, 0,
-                    GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null);
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR);
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR);
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE);
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE);
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbs[i]);
-            GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
-                    GLES30.GL_TEXTURE_2D, texs[i], 0);
+        if (!ok) { GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0); hdrFbo = 0; }
+
+        // --- MSAA 4× (يُختبر فعلياً؛ يُلغى تلقائياً عند أي فشل)
+        msaaOn = false;
+        if (hdrFbo != 0) {
+            int[] rb = new int[3], fb = new int[1];
+            GLES30.glGenRenderbuffers(3, rb, 0);
+            GLES30.glGenFramebuffers(1, fb, 0);
+            GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, rb[0]);
+            GLES30.glRenderbufferStorageMultisample(GLES30.GL_RENDERBUFFER, 4, GLES30.GL_RGBA16F, w, h);
+            GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, rb[1]);
+            GLES30.glRenderbufferStorageMultisample(GLES30.GL_RENDERBUFFER, 4, GLES30.GL_RGBA8, w, h);
+            GLES30.glBindRenderbuffer(GLES30.GL_RENDERBUFFER, rb[2]);
+            GLES30.glRenderbufferStorageMultisample(GLES30.GL_RENDERBUFFER, 4, GLES30.GL_DEPTH_COMPONENT24, w, h);
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fb[0]);
+            GLES30.glFramebufferRenderbuffer(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                    GLES30.GL_RENDERBUFFER, rb[0]);
+            GLES30.glFramebufferRenderbuffer(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT1,
+                    GLES30.GL_RENDERBUFFER, rb[1]);
+            GLES30.glFramebufferRenderbuffer(GLES30.GL_FRAMEBUFFER, GLES30.GL_DEPTH_ATTACHMENT,
+                    GLES30.GL_RENDERBUFFER, rb[2]);
+            if (fboOK()) {
+                msaaOn = true;
+                msaaFbo = fb[0]; msaaColorRb = rb[0]; msaaGbufRb = rb[1]; msaaDepthRb = rb[2];
+            } else {
+                GLES30.glDeleteFramebuffers(1, fb, 0);
+                GLES30.glDeleteRenderbuffers(3, rb, 0);
+                msaaFbo = 0;
+            }
+        }
+
+        // --- مخازن مساعدة
+        ssaoTex = mkTex(hw, hh, GLES30.GL_RGBA8, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE);
+        ssaoFbo = mkFbo(ssaoTex);
+        ssaoTex2 = mkTex(hw, hh, GLES30.GL_RGBA8, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE);
+        ssaoFbo2 = mkFbo(ssaoTex2);
+        ssrTex = mkTex(hw, hh, GLES30.GL_RGBA16F, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT);
+        ssrFbo = mkFbo(ssrTex);
+        combineTex = mkTex(w, h, GLES30.GL_RGBA16F, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT);
+        combineFbo = mkFbo(combineTex);
+        taaTex = mkTex(w, h, GLES30.GL_RGBA16F, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT);
+        taaFbo = mkFbo(taaTex);
+        taaHistTex = mkTex(w, h, GLES30.GL_RGBA16F, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT);
+        taaHistFbo = mkFbo(taaHistTex);
+        godTex = mkTex(qw, qh, GLES30.GL_RGBA16F, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT);
+        godFbo = mkFbo(godTex);
+        lumTex = mkTex(64, 64, GLES30.GL_RGBA8, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE);
+        lumFbo = mkFbo(lumTex);
+        expTexA = mkTex(1, 1, GLES30.GL_RGBA16F, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT);
+        expTexB = mkTex(1, 1, GLES30.GL_RGBA16F, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT);
+        expFbo = mkFbo(expTexA);
+        bloomTexA = mkTex(qw, qh, GLES30.GL_RGBA16F, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT);
+        bloomTexB = mkTex(qw, qh, GLES30.GL_RGBA16F, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT);
+        bloomFboA = mkFbo(bloomTexA);
+        bloomFboB = mkFbo(bloomTexB);
+        finalTex = mkTex(w, h, GLES30.GL_RGBA8, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE);
+        finalFbo = mkFbo(finalTex);
+
+        // إذا لم يدعم الجهاز التصيير العائم (EXT_color_buffer_float) نعيد بناء مخازن
+        // المعالجة اللاحقة بصيغة 8 بت حتى لا تفشل بصمت
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, combineFbo);
+        if (GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) != GLES30.GL_FRAMEBUFFER_COMPLETE) {
+            int[] old = {combineFbo, taaFbo, taaHistFbo, ssrFbo, godFbo, bloomFboA, bloomFboB};
+            for (int f : old) if (f != 0) { int[] a = {f}; GLES30.glDeleteFramebuffers(1, a, 0); }
+            int[] ot = {combineTex, taaTex, taaHistTex, ssrTex, godTex, bloomTexA, bloomTexB};
+            for (int t : ot) if (t != 0) { int[] a = {t}; GLES30.glDeleteTextures(1, a, 0); }
+            combineTex = mkTex(w, h, GLES30.GL_RGBA8, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE);
+            combineFbo = mkFbo(combineTex);
+            taaTex = mkTex(w, h, GLES30.GL_RGBA8, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE);
+            taaFbo = mkFbo(taaTex);
+            taaHistTex = mkTex(w, h, GLES30.GL_RGBA8, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE);
+            taaHistFbo = mkFbo(taaHistTex);
+            ssrTex = mkTex(hw, hh, GLES30.GL_RGBA8, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE);
+            ssrFbo = mkFbo(ssrTex);
+            godTex = mkTex(qw, qh, GLES30.GL_RGBA8, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE);
+            godFbo = mkFbo(godTex);
+            bloomTexA = mkTex(qw, qh, GLES30.GL_RGBA8, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE);
+            bloomTexB = mkTex(qw, qh, GLES30.GL_RGBA8, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE);
+            bloomFboA = mkFbo(bloomTexA);
+            bloomFboB = mkFbo(bloomTexB);
+        }
+
+        // --- خرائط الظلال (مصفوفة نسيج 1024×1024×3)
+        if (shadowTex == 0) {
+            int[] t = new int[1], f = new int[1];
+            GLES30.glGenTextures(1, t, 0);
+            shadowTex = t[0];
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D_ARRAY, shadowTex);
+            GLES30.glTexImage3D(GLES30.GL_TEXTURE_2D_ARRAY, 0, GLES30.GL_DEPTH_COMPONENT24,
+                    SHADOW_SIZE, SHADOW_SIZE, CASCADES, 0, GLES30.GL_DEPTH_COMPONENT,
+                    GLES30.GL_UNSIGNED_INT, null);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D_ARRAY, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D_ARRAY, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D_ARRAY, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D_ARRAY, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE);
+            GLES30.glGenFramebuffers(1, f, 0);
+            shadowFbo = f[0];
         }
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D_ARRAY, 0);
         GLES30.glViewport(0, 0, w, h);
+        taaReset = true;
+        if (lutTex == 0) buildLUT();
+        if (cubeTex == 0) buildIBL();
+        qualityHigh = ssrFbo != 0 && taaFbo != 0 && progSsr != 0 && progTaa != 0 && hdrFbo != 0;
+        modelStatus += ("HDR" + (msaaOn ? "+MSAA4" : "") + " · CSM3 · IBL · SSAO"
+                + (qualityHigh ? " · SSR · TAA" : "") + " · ");
     }
 
     void releaseFBOs() {
-        if (hdrFbo != 0) { int[] a = {hdrFbo}; GLES30.glDeleteFramebuffers(1, a, 0); hdrFbo = 0; }
-        if (hdrColor != 0) { int[] a = {hdrColor}; GLES30.glDeleteTextures(1, a, 0); hdrColor = 0; }
-        if (hdrDepth != 0) { int[] a = {hdrDepth}; GLES30.glDeleteRenderbuffers(1, a, 0); hdrDepth = 0; }
-        if (bloomFboA != 0) { int[] a = {bloomFboA, bloomFboB}; GLES30.glDeleteFramebuffers(2, a, 0); bloomFboA = bloomFboB = 0; }
-        if (bloomTexA != 0) { int[] a = {bloomTexA, bloomTexB}; GLES30.glDeleteTextures(2, a, 0); bloomTexA = bloomTexB = 0; }
+        int[] fb = {hdrFbo, msaaFbo, ssaoFbo, ssaoFbo2, ssrFbo, combineFbo, taaFbo, taaHistFbo,
+                godFbo, lumFbo, expFbo, bloomFboA, bloomFboB, finalFbo};
+        for (int f : fb) if (f != 0) { int[] a = {f}; GLES30.glDeleteFramebuffers(1, a, 0); }
+        hdrFbo = msaaFbo = ssaoFbo = ssaoFbo2 = ssrFbo = combineFbo = taaFbo = taaHistFbo =
+                godFbo = lumFbo = expFbo = bloomFboA = bloomFboB = finalFbo = 0;
+        int[] tex = {hdrColor, gbufTex, hdrDepthTex, ssaoTex, ssaoTex2, ssrTex, combineTex,
+                taaTex, taaHistTex, godTex, lumTex, expTexA, expTexB, bloomTexA, bloomTexB, finalTex};
+        for (int t : tex) if (t != 0) { int[] a = {t}; GLES30.glDeleteTextures(1, a, 0); }
+        hdrColor = gbufTex = hdrDepthTex = ssaoTex = ssaoTex2 = ssrTex = combineTex = taaTex =
+                taaHistTex = godTex = lumTex = expTexA = expTexB = bloomTexA = bloomTexB = finalTex = 0;
+        int[] rb = {msaaColorRb, msaaGbufRb, msaaDepthRb};
+        for (int r : rb) if (r != 0) { int[] a = {r}; GLES30.glDeleteRenderbuffers(1, a, 0); }
+        msaaColorRb = msaaGbufRb = msaaDepthRb = 0;
+        if (quadVao != 0) { int[] a = {quadVao}; GLES30.glDeleteVertexArrays(1, a, 0); quadVao = 0; }
+        msaaOn = false;
+    }
+
+    /** LUT تدريج لوني 16³: رفع الظلال، دفء الإضاءة العالية، ميل سينمائي. */
+    void buildLUT() {
+        final int N = 16;
+        java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocateDirect(N * N * N * 3);
+        for (int b = 0; b < N; b++) {
+            for (int g = 0; g < N; g++) {
+                for (int r = 0; r < N; r++) {
+                    float rf = r / (float) (N - 1), gf = g / (float) (N - 1), bf = b / (float) (N - 1);
+                    // رفع خفيف في الظلال (film lift) + انحناء ناعم
+                    rf = 0.012f + rf * 0.985f;
+                    gf = 0.010f + gf * 0.982f;
+                    bf = 0.016f + bf * 0.972f;
+                    rf = (float) Math.pow(rf, 0.96);
+                    gf = (float) Math.pow(gf, 0.99);
+                    bf = (float) Math.pow(bf, 1.045);
+                    // دفء في الإضاءة العالية، برودة خفيفة في الظلال
+                    float lumv = 0.2126f * rf + 0.7152f * gf + 0.0722f * bf;
+                    float hi = Math.max(0f, lumv - 0.55f) / 0.45f;
+                    float lo = Math.max(0f, 0.35f - lumv) / 0.35f;
+                    rf += hi * 0.055f - lo * 0.012f;
+                    gf += hi * 0.020f;
+                    bf += -hi * 0.045f + lo * 0.020f;
+                    buf.put((byte) (Core.clamp(rf, 0f, 1f) * 255f));
+                    buf.put((byte) (Core.clamp(gf, 0f, 1f) * 255f));
+                    buf.put((byte) (Core.clamp(bf, 0f, 1f) * 255f));
+                }
+            }
+        }
+        buf.position(0);
+        int[] o = new int[1];
+        GLES30.glGenTextures(1, o, 0);
+        lutTex = o[0];
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTex);
+        GLES30.glTexImage3D(GLES30.GL_TEXTURE_3D, 0, GLES30.GL_RGB8, N, N, N, 0,
+                GLES30.GL_RGB, GLES30.GL_UNSIGNED_BYTE, buf);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_R, GLES30.GL_CLAMP_TO_EDGE);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, 0);
+    }
+
+    /** IBL: مكعّب سماء 128² + سلسلة MIP = إضاءة بيئية مُصفّاة مسبقاً للانعكاسات والانتشار. */
+    void buildIBL() {
+        if (texSky == 0 || progCube == 0) return;
+        final int SZ = 128;
+        if (cubeTex == 0) {
+            int[] o = new int[1];
+            GLES30.glGenTextures(1, o, 0);
+            cubeTex = o[0];
+        }
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_CUBE_MAP, cubeTex);
+        for (int f = 0; f < 6; f++) {
+            GLES30.glTexImage2D(GLES30.GL_TEXTURE_CUBE_MAP_POSITIVE_X + f, 0, GLES30.GL_RGBA8,
+                    SZ, SZ, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null);
+        }
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_CUBE_MAP, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_CUBE_MAP, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_CUBE_MAP, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_CUBE_MAP, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE);
+        int[] fb = new int[1], texId = new int[1];
+        GLES30.glGenFramebuffers(1, fb, 0);
+        texId[0] = cubeTex;
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fb[0]);
+        use(progCube);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + UNIT_SKY);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texSky);
+        GLES30.glUniform1i(uni("uSkyTex"), UNIT_SKY);
+        GLES30.glUniform1f(uni("uRough"), 0f);
+        GLES30.glUniform1f(uni("uGain"), 1.35f);
+        GLES30.glViewport(0, 0, SZ, SZ);
+        GLES30.glDisable(GLES30.GL_DEPTH_TEST);
+        for (int f = 0; f < 6; f++) {
+            GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                    GLES30.GL_TEXTURE_CUBE_MAP_POSITIVE_X + f, cubeTex, 0);
+            GLES30.glUniform1i(uni("uFace"), f);
+            GLES30.glBindVertexArray(quadVao);
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+            GLES30.glBindVertexArray(0);
+        }
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+        GLES30.glDeleteFramebuffers(1, fb, 0);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_CUBE_MAP, cubeTex);
+        GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_CUBE_MAP);
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST);
+        GLES30.glViewport(0, 0, wpx, hpx);
+        modelStatus += ("IBL " + SZ + "² · ");
     }
 
     /** موضع أي يونيفورم في البرنامج الحالي (مع تخزين مؤقت). */
@@ -900,11 +3371,26 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glUniform3f(uni("uSunC"), SUNC[0], SUNC[1], SUNC[2]);
         GLES30.glUniform3f(uni("uSkyC"), SKYC[0], SKYC[1], SKYC[2]);
         GLES30.glUniform3f(uni("uHazeC"), HAZE[0], HAZE[1], HAZE[2]);
-        GLES30.glUniform1f(uni("uFogD"), FOGDENS);
+        GLES30.glUniform1f(uni("uFogD"), fogDens);
         GLES30.glUniform1f(uni("uTime"), timeSec);
         if (game != null) GLES30.glUniform3f(uni("uCam"), game.cam[0], game.cam[1], game.cam[2]);
         GLES30.glUniformMatrix4fv(uni("uProj"), 1, false, proj, 0);
         GLES30.glUniformMatrix4fv(uni("uView"), 1, false, view, 0);
+        // ظلال متعددة الطبقات + إضاءة بيئية مسبقة الترشيح + طقس
+        GLES30.glUniformMatrix4fv(uni("uLightVP"), CASCADES, false, lightVP, 0);
+        GLES30.glUniform4f(uni("uCascadeSplit"), cascadeSplit[0], cascadeSplit[1], cascadeSplit[2], CASCADES);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + UNIT_SHADOW);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D_ARRAY, shadowTex);
+        GLES30.glUniform1i(uni("uShadow"), UNIT_SHADOW);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + UNIT_IBL);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_CUBE_MAP, cubeTex);
+        GLES30.glUniform1i(uni("uIBL"), UNIT_IBL);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+        GLES30.glUniform1f(uni("uNight"), nightK);
+        GLES30.glUniform1f(uni("uWet"), wetK);
+        GLES30.glUniform1f(uni("uSand"), sandK);
+        GLES30.glUniform1f(uni("uBakeK"), 1f - nightK);
+        GLES30.glUniform3f(uni("uWind"), windVec[0], windVec[1], windVec[2]);
     }
 
     /** يُحمّل التضاريس الحقيقية والنُسخ الحقيقية من الأصول. */
@@ -922,6 +3408,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             // بدون MIP: يمنع خط التماس الرأسي على حدود u=0/1 في السماء متساوية الأبعاد
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texSky);
             GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_REPEAT);
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0);
         }
 
@@ -1371,12 +3858,46 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glVertexAttribPointer(2, 3, GLES30.GL_FLOAT, false, 36, 24);
     }
 
+    /** المُنسّق: جو → ظلال → مشهد → حل MSAA → ما بعد المعالجة. */
     void draw(float[] cam, float[] target, float fov) {
         timeSec += game != null ? (float) Math.min(game.lastDt, 0.05f) : 0.016f;
         if (game != null) speedBlur = game.speedBlur;
-        // نحوّل المشهد كاملاً إلى FBO إضاءة عالية (HDR) ثم نمرّره بمعالجة لاحقة
+        updateAtmosphere();
+        renderShadowMaps(cam, target, fov);
+        drawScene(cam, target, fov);
+        if (msaaOn) resolveMSAA();
+        float[] fwd = {target[0] - cam[0], target[1] - cam[1], target[2] - cam[2]};
+        float fl = (float) Math.sqrt(fwd[0] * fwd[0] + fwd[1] * fwd[1] + fwd[2] * fwd[2]);
+        if (fl > 1e-4f) { fwd[0] /= fl; fwd[1] /= fl; fwd[2] /= fl; }
+        updateSunScreen(cam, fwd);
+        postProcess();
+    }
+
+    /** حلّ MSAA: نسخ اللون + G-buffer + العمق إلى نسيج عادي. */
+    void resolveMSAA() {
+        GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, msaaFbo);
+        GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, hdrFbo);
+        for (int i = 0; i < 2; i++) {
+            GLES30.glReadBuffer(GLES30.GL_COLOR_ATTACHMENT0 + i);
+            GLES30.glDrawBuffers(1, new int[]{GLES30.GL_COLOR_ATTACHMENT0 + i}, 0);
+            GLES30.glBlitFramebuffer(0, 0, wpx, hpx, 0, 0, wpx, hpx,
+                    GLES30.GL_COLOR_BUFFER_BIT, GLES30.GL_NEAREST);
+        }
+        GLES30.glReadBuffer(GLES30.GL_NONE);
+        GLES30.glDrawBuffers(1, new int[]{GLES30.GL_COLOR_ATTACHMENT0}, 0);
+        GLES30.glBlitFramebuffer(0, 0, wpx, hpx, 0, 0, wpx, hpx,
+                GLES30.GL_DEPTH_BUFFER_BIT, GLES30.GL_NEAREST);
+        GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, 0);
+        GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, 0);
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+    }
+
+    /** رسم المشهد (كانات/سمك/ماء/نبات/سيارات) إلى مخزن HDR + G-buffer. */
+    void drawScene(float[] cam, float[] target, float fov) {
         if (hdrFbo != 0) {
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, hdrFbo);
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, msaaOn ? msaaFbo : hdrFbo);
+            GLES30.glDrawBuffers(2, new int[]{GLES30.GL_COLOR_ATTACHMENT0,
+                    GLES30.GL_COLOR_ATTACHMENT1}, 0);
             GLES30.glViewport(0, 0, wpx, hpx);
         }
         GLES30.glClearColor(0f, 0f, 0f, 1f);
@@ -1386,6 +3907,12 @@ public class Renderer implements GLSurfaceView.Renderer {
         Matrix.setLookAtM(view, 0, cam[0], cam[1], cam[2], target[0], target[1], target[2], 0, 1, 0);
         float nearP = (game.camMode == 1) ? 0.12f : 0.25f;
         Matrix.perspectiveM(proj, 0, fov, (float) wpx / Math.max(1, hpx), nearP, 4200f);
+        // ارتجاف بكسلي (Halton) لـ TAA + مقلوب الإسقاط لـ SSAO/SSR/DOF
+        jitterOff[0] = (halton(frameNo, 2) - 0.5f) * 2f / Math.max(1, wpx);
+        jitterOff[1] = (halton(frameNo, 3) - 0.5f) * 2f / Math.max(1, hpx);
+        proj[8] += jitterOff[0];
+        proj[9] += jitterOff[1];
+        invertM(proj, invProj);
         Matrix.multiplyMM(vpTmp, 0, proj, 0, view, 0);
         Terrain.frustumPlanes(vpTmp, frustum);
 
@@ -1420,7 +3947,7 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glUniform3f(uSun, SUN[0], SUN[1], SUN[2]);
         GLES30.glUniform3f(uCam, cam[0], cam[1], cam[2]);
         GLES30.glUniform3f(uFogC, FOG[0], FOG[1], FOG[2]);
-        GLES30.glUniform1f(uFogD, FOGDENS);
+        GLES30.glUniform1f(uFogD, fogDens);
 
         // العالم
         GLES30.glUniform1f(uUnlit, 0f);
@@ -1433,16 +3960,14 @@ public class Renderer implements GLSurfaceView.Renderer {
         // ظلال + دخان + سيارات
         drawCarsAndFx();
 
-        // اتجاه النظر لشعلة العدسة
-        float[] fwd = {target[0] - cam[0], target[1] - cam[1], target[2] - cam[2]};
-        float fl = (float) Math.sqrt(fwd[0] * fwd[0] + fwd[1] * fwd[1] + fwd[2] * fwd[2]);
-        if (fl > 1e-4f) { fwd[0] /= fl; fwd[1] /= fl; fwd[2] /= fl; }
-        updateSunScreen(cam, fwd);
+        // جزيئات الطقس + الطيور
+        drawRain(cam);
+        drawBirds(cam);
 
-        // ===== ما بعد المعالجة: بلوم + ACES + شعلة عدسة + ضباب حركة + فينييت =====
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
-        GLES30.glViewport(0, 0, wpx, hpx);
-        postProcess();
+        // نحفظ المصفوفة السابقة لـ TAA
+        System.arraycopy(vpTmp, 0, prevVP, 0, 16);
+        havePrevVP = true;
+        if (hdrFbo != 0) GLES30.glDrawBuffers(1, new int[]{GLES30.GL_COLOR_ATTACHMENT0}, 0);
     }
 
     /** البحر: مربّع واحد عند y=0، الأمواج والانعكاس والزبد في الشيدر. */
@@ -1469,53 +3994,531 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
     }
 
-    /** المسار الكامل: سطوع → تمويه أفقي/عمودي → تركيب ACES على الشاشة. */
+    /** رسم رباعي ملء الشاشة (بلا سمات: gl_VertexID). */
+    void quad() {
+        GLES30.glBindVertexArray(quadVao);
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+        GLES30.glBindVertexArray(0);
+    }
+
+    void bindTarget(int fbo, int tex, int w, int h) {
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo);
+        GLES30.glViewport(0, 0, w, h);
+    }
+
+    /* ============ سلسلة ما بعد المعالجة الكاملة ============
+       SSAO → تمويه → SSR → دمج → TAA → أشعة شمس حجمية → تعريض تلقائي
+       → بلوم (سطوع + تمويه) → LUT/ACES/CA/DOF/فينييت/حبيبات → FXAA → الشاشة */
     void postProcess() {
-        if (progPost == 0 || bloomTexA == 0) return;
-        int bw = Math.max(2, wpx / 4), bh = Math.max(2, hpx / 4);
+        if (hdrFbo == 0 || progFinal == 0) return;
+        int w = wpx, h = hpx, hw = Math.max(2, w / 2), hh = Math.max(2, h / 2);
+        int qw = Math.max(2, w / 4), qh = Math.max(2, h / 4);
         GLES30.glDisable(GLES30.GL_DEPTH_TEST);
         GLES30.glDisable(GLES30.GL_BLEND);
-        GLES30.glBindVertexArray(0);
-        // 1) استخراج المناطق الساطعة
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, bloomFboA);
-        GLES30.glViewport(0, 0, bw, bh);
+        GLES30.glDisable(GLES30.GL_CULL_FACE);
+
+        float[] texel = {1f / w, 1f / h};
+
+        // ---- 1) SSAO نصف الدقة
+        bindTarget(ssaoFbo, ssaoTex, hw, hh);
+        use(progSsaoObj);
+        setCommon();
+        GLES30.glUniform2f(uni("uTexel"), texel[0], texel[1]);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + UNIT_DEPTH);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hdrDepthTex);
+        GLES30.glUniform1i(uni("uDepth"), UNIT_DEPTH);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + UNIT_GBUF);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, gbufTex);
+        GLES30.glUniform1i(uni("uGBuf"), UNIT_GBUF);
+        GLES30.glUniformMatrix4fv(uni("uInvProj"), 1, false, invProj, 0);
+        GLES30.glUniformMatrix4fv(uni("uProj"), 1, false, proj, 0);
+        GLES30.glUniform1f(uni("uRadius"), 0.75f * (1f + (game != null ? Math.min(1f, game.player != null ? game.player.speed() / 40f : 0f) : 0f) * 0.6f));
+        quad();
+        // تنعيم SSAO (مرّتان)
+        use(progBlur);
+        GLES30.glUniform1i(uni("uTex"), 0);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+        for (int i = 0; i < 2; i++) {
+            bindTarget(ssaoFbo2, ssaoTex2, hw, hh);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ssaoTex);
+            GLES30.glUniform2f(uni("uDir"), (i == 0 ? 1f : 0f) / hw * 1.6f, (i == 0 ? 0f : 1f) / hh * 1.6f);
+            quad();
+            // تبديل
+            int t = ssaoTex; ssaoTex = ssaoTex2; ssaoTex2 = t;
+            int f = ssaoFbo; ssaoFbo = ssaoFbo2; ssaoFbo2 = f;
+        }
+
+        // ---- 2) SSR (انعكاسات شاشة) نصف الدقة
+        if (qualityHigh) {
+            bindTarget(ssrFbo, ssrTex, hw, hh);
+            use(progSsr);
+            setCommon();
+            GLES30.glUniform2f(uni("uTexel"), texel[0], texel[1]);
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hdrColor);
+            GLES30.glUniform1i(uni("uColor"), 0);
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + UNIT_DEPTH);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hdrDepthTex);
+            GLES30.glUniform1i(uni("uDepth"), UNIT_DEPTH);
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + UNIT_GBUF);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, gbufTex);
+            GLES30.glUniform1i(uni("uGBuf"), UNIT_GBUF);
+            GLES30.glUniformMatrix4fv(uni("uProj"), 1, false, proj, 0);
+            GLES30.glUniformMatrix4fv(uni("uInvProj"), 1, false, invProj, 0);
+            GLES30.glUniform1f(uni("uMaxDist"), 40f);
+            quad();
+        }
+
+        // ---- 3) دمج AO + SSR في صورة المشهد
+        bindTarget(combineFbo, combineTex, w, h);
+        use(progCombine);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hdrColor);
+        GLES30.glUniform1i(uni("uColor"), 0);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE1);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ssaoTex);
+        GLES30.glUniform1i(uni("uAO"), 1);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE2);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, qualityHigh ? ssrTex : finalTex);
+        GLES30.glUniform1i(uni("uSSR"), 2);
+        GLES30.glUniform1f(uni("uAOStrength"), 0.85f);
+        GLES30.glUniform1f(uni("uSSRStrength"), qualityHigh ? 0.85f : 0f);
+        quad();
+
+        // ---- 4) TAA (تاريخ + إعادة إسقاط)
+        int colorForBloom = combineTex;
+        if (qualityHigh && progTaa != 0) {
+            bindTarget(taaFbo, taaTex, w, h);
+            use(progTaa);
+            setCommon();
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, combineTex);
+            GLES30.glUniform1i(uni("uCur"), 0);
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, taaHistTex);
+            GLES30.glUniform1i(uni("uHist"), 1);
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + UNIT_DEPTH);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hdrDepthTex);
+            GLES30.glUniform1i(uni("uDepth"), UNIT_DEPTH);
+            GLES30.glUniformMatrix4fv(uni("uInvVP"), 1, false, invVP, 0);
+            GLES30.glUniformMatrix4fv(uni("uPrevVP"), 1, false, prevVP, 0);
+            GLES30.glUniform2f(uni("uJitter"), jitterOff[0], jitterOff[1]);
+            GLES30.glUniform1f(uni("uBlend"), 0.80f);
+            GLES30.glUniform1f(uni("uReset"), (taaReset || !havePrevVP) ? 1f : 0f);
+            quad();
+            taaReset = false;
+            colorForBloom = taaTex;
+            // نقل النتيجة إلى التاريخ
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, taaHistFbo);
+            GLES30.glViewport(0, 0, w, h);
+            use(progCopy);
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, taaTex);
+            GLES30.glUniform1i(uni("uTex"), 0);
+            quad();
+        } else {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, taaHistFbo);
+            GLES30.glViewport(0, 0, w, h);
+            use(progCopy);
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, combineTex);
+            GLES30.glUniform1i(uni("uTex"), 0);
+            quad();
+            colorForBloom = combineTex;
+        }
+
+        // ---- 5) أشعة الشمس الحجمية (ربع الدقة)
+        bindTarget(godFbo, godTex, qw, qh);
+        use(progGod);
+        setCommon();
+        GLES30.glUniform2f(uni("uTexel"), texel[0], texel[1]);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + UNIT_DEPTH);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hdrDepthTex);
+        GLES30.glUniform1i(uni("uDepth"), UNIT_DEPTH);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, colorForBloom);
+        GLES30.glUniform1i(uni("uColor"), 0);
+        GLES30.glUniform2f(uni("uSunScreen"), sunScreen[0], sunScreen[1]);
+        quad();
+
+        // ---- 6) التعريض التلقائي
+        bindTarget(lumFbo, lumTex, 64, 64);
+        use(progLum);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, colorForBloom);
+        GLES30.glUniform1i(uni("uTex"), 0);
+        GLES30.glUniform2f(uni("uTexel"), 1f / w * 4f, 1f / h * 4f);
+        quad();
+        int srcExp = (expPing == 0) ? expTexA : expTexB;
+        int dstExp = (expPing == 0) ? expTexB : expTexA;
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, expFbo);
+        GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0,
+                GLES30.GL_TEXTURE_2D, dstExp, 0);
+        GLES30.glViewport(0, 0, 1, 1);
+        use(progAdapt);
+        setCommon();
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, lumTex);
+        GLES30.glUniform1i(uni("uLum"), 0);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE1);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, srcExp);
+        GLES30.glUniform1i(uni("uPrev"), 1);
+        GLES30.glUniform1f(uni("uDt"), game != null ? Math.max(0.008f, game.lastDt) : 0.016f);
+        GLES30.glUniform1f(uni("uNight"), nightK);
+        GLES30.glUniform1f(uni("uKey"), EXPOSURE);
+        quad();
+        expPing = 1 - expPing;
+        int expTex = dstExp;
+
+        // ---- 7) بلوم
+        bindTarget(bloomFboA, bloomTexA, qw, qh);
         use(progBright);
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hdrColor);
-        GLES30.glUniform1i(brTex, 0);
-        GLES30.glUniform1f(brThresh, bloomThresh);
-        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
-        // 2) تمويه قابل للفصل (أفقي ثم عمودي)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, colorForBloom);
+        GLES30.glUniform1i(uni("uTex"), 0);
+        GLES30.glUniform1f(uni("uThresh"), bloomThresh);
+        quad();
         use(progBlur);
-        GLES30.glUniform1i(blTex, 0);
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, bloomFboB);
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, bloomTexA);
-        GLES30.glUniform2f(blDir, 1.0f / bw, 0f);
-        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, bloomFboA);
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, bloomTexB);
-        GLES30.glUniform2f(blDir, 0f, 1.0f / bh);
-        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
-        // 3) التركيب النهائي
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
-        GLES30.glViewport(0, 0, wpx, hpx);
-        use(progPost);
+        GLES30.glUniform1i(uni("uTex"), 0);
+        for (int i = 0; i < 2; i++) {
+            bindTarget(bloomFboB, bloomTexB, qw, qh);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, bloomTexA);
+            GLES30.glUniform2f(uni("uDir"), (i == 0 ? 1f : 0f) / qw * 1.4f, (i == 0 ? 0f : 1f) / qh * 1.4f);
+            quad();
+            int t = bloomTexA; bloomTexA = bloomTexB; bloomTexB = t;
+            int f = bloomFboA; bloomFboA = bloomFboB; bloomFboB = f;
+        }
+
+        // ---- 8) التركيب النهائي (ACES + LUT + CA + DOF + فينييت + حبيبات)
+        bindTarget(finalFbo, finalTex, w, h);
+        use(progFinal);
+        setCommon();
+        GLES30.glUniformMatrix4fv(uni("uProj"), 1, false, proj, 0);
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hdrColor);
-        GLES30.glUniform1i(poTex, 0);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, colorForBloom);
+        GLES30.glUniform1i(uni("uColor"), 0);
         GLES30.glActiveTexture(GLES30.GL_TEXTURE1);
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, bloomTexA);
-        GLES30.glUniform1i(poBloom, 1);
-        GLES30.glUniform1f(poExpo, EXPOSURE);
-        GLES30.glUniform1f(poBloomAmt, BLOOM_AMT);
-        GLES30.glUniform1f(poBlur, speedBlur);
-        GLES30.glUniform1f(poVig, 0.42f);
-        GLES30.glUniform1f(poGrain, 0.012f);
-        GLES30.glUniform1f(poSat, 1.10f);
-        GLES30.glUniform3f(poSunScreen, sunScreen[0], sunScreen[1], sunScreen[2]);
-        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+        GLES30.glUniform1i(uni("uBloom"), 1);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE2);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, godTex);
+        GLES30.glUniform1i(uni("uGod"), 2);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE3);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, expTex);
+        GLES30.glUniform1i(uni("uExposure"), 3);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + UNIT_DEPTH);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hdrDepthTex);
+        GLES30.glUniform1i(uni("uDepth"), UNIT_DEPTH);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + UNIT_LUT);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTex);
+        GLES30.glUniform1i(uni("uLUT"), UNIT_LUT);
+        GLES30.glUniform2f(uni("uTexel"), texel[0], texel[1]);
+        GLES30.glUniformMatrix4fv(uni("uInvProj"), 1, false, invProj, 0);
+        GLES30.glUniform3f(uni("uSunScreen"), sunScreen[0], sunScreen[1], sunScreen[2]);
+        GLES30.glUniform4f(uni("uParams"), BLOOM_AMT * (1f - nightK * 0.25f), 0.55f, 0f,
+                0.0009f + speedBlur * 0.02f);
+        GLES30.glUniform4f(uni("uParams2"), 0.42f, 0.012f, 1.10f, speedBlur);
+        GLES30.glUniform4f(uni("uParams3"), focusDist, 26f, 0.55f, 0f);
+        quad();
+
+        // ---- 9) FXAA → شاشة
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+        GLES30.glViewport(0, 0, w, h);
+        if (progFxaa != 0 && !msaaOn) {
+            use(progFxaa);
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, finalTex);
+            GLES30.glUniform1i(uni("uTex"), 0);
+            GLES30.glUniform2f(uni("uTexel"), texel[0], texel[1]);
+            quad();
+        } else {
+            use(progCopy);
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, finalTex);
+            GLES30.glUniform1i(uni("uTex"), 0);
+            quad();
+        }
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
         GLES30.glEnable(GLES30.GL_DEPTH_TEST);
+    }
+
+    static float halton(int i, int b) {
+        float f = 1f, r = 0f;
+        int k = i;
+        while (k > 0) { f /= b; r += f * (k % b); k /= b; }
+        return r;
+    }
+
+    static float mixf(float a, float b, float t) { return a + (b - a) * Math.max(0f, Math.min(1f, t)); }
+
+    /** الوقت من اليوم + الطقس: يحسب اتجاه الشمس وألوان الجو والضباب. */
+    void updateAtmosphere() {
+        float dt = game != null ? (float) Math.min(game.lastDt, 0.05f) : 0.016f;
+        if (dayCycle) {
+            todHours += dt * 0.045f;          // ~دورة نهار كاملة في ٥ دقائق
+            if (todHours > 22.5f) todHours = 5.2f;
+        }
+        // ارتفاع الشمس من خطي (6h..20h) إلى قوس جيبي
+        float hAng = (todHours - 6f) / 14f;
+        float elev = (float) Math.sin(Math.PI * Math.max(0f, Math.min(1f, hAng))) * 1.15f;
+        float az = 1.18f + (float) (Math.PI * Math.max(0f, Math.min(1f, hAng))) * 0.82f;
+        float ce = (float) Math.cos(elev), se = (float) Math.sin(elev);
+        SUN[0] = (float) Math.cos(az) * ce;
+        SUN[1] = Math.max(0.045f, se);
+        SUN[2] = (float) Math.sin(az) * ce;
+        float sl = (float) Math.sqrt(SUN[0] * SUN[0] + SUN[1] * SUN[1] + SUN[2] * SUN[2]);
+        SUN[0] /= sl; SUN[1] /= sl; SUN[2] /= sl;
+
+        float day = Math.max(0f, Math.min(1f, (SUN[1] - 0.02f) / 0.20f));
+        nightK = 1f - day;
+        // كسوف الغروب: الشمس المنخفضة أكثر دفئاً وأضعف
+        float warm = 1f - Math.min(1f, SUN[1] * 2.2f);
+        SUNC[0] = mixf(mixf(3.35f, 0.16f, nightK), 3.35f, 1f - warm * 0.35f);
+        SUNC[1] = mixf(mixf(1.95f, 0.20f, nightK), 1.75f, 1f - warm * 0.55f);
+        SUNC[2] = mixf(mixf(0.95f, 0.42f, nightK), 0.85f, 1f - warm * 0.35f);
+        SKYC[0] = mixf(0.150f, 0.020f, nightK);
+        SKYC[1] = mixf(0.185f, 0.028f, nightK);
+        SKYC[2] = mixf(0.260f, 0.055f, nightK);
+        HAZE[0] = mixf(0.880f, 0.028f, nightK);
+        HAZE[1] = mixf(0.615f, 0.042f, nightK);
+        HAZE[2] = mixf(0.400f, 0.082f, nightK);
+        FOG[0] = HAZE[0]; FOG[1] = HAZE[1]; FOG[2] = HAZE[2];
+
+        // الطقس: يتغيّر كل ٤٥ ثانية بين صحو/مطر/غبار
+        if (autoWeather) {
+            weatherT += dt;
+            if (weatherT > 45f) {
+                weatherT = 0f;
+                int ph = (int) ((timeSec / 45f) % 4f);
+                wetTarget = (ph == 1) ? 1f : 0f;
+                sandTarget = (ph == 2) ? 1f : 0f;
+            }
+        }
+        wetK += (wetTarget - wetK) * Math.min(1f, dt * 0.6f);
+        sandK += (sandTarget - sandK) * Math.min(1f, dt * 0.6f);
+        fogDens = FOGDENS * (1f + sandK * 3.4f) * (1f + wetK * 0.35f);
+        windVec[0] = 2.2f + sandK * 9f + wetK * 3f;
+        windVec[2] = 0.9f + sandK * 5f;
+    }
+
+    /** ثلاث طبقات ظلال متتابعة حول الكاميرا. */
+    void renderShadowMaps(float[] cam, float[] target, float fov) {
+        if (shadowTex == 0 || shadowFbo == 0 || progShadow == 0) return;
+        float fx = target[0] - cam[0], fy = target[1] - cam[1], fz = target[2] - cam[2];
+        float fl = (float) Math.sqrt(fx * fx + fy * fy + fz * fz);
+        if (fl < 1e-4f) { fx = 1f; fy = 0f; fz = 0f; fl = 1f; }
+        fx /= fl; fy /= fl; fz /= fl;
+        use(progShadow);
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, shadowFbo);
+        GLES30.glDrawBuffers(1, new int[]{GLES30.GL_NONE}, 0);
+        GLES30.glViewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST);
+        GLES30.glDepthMask(true);
+        GLES30.glDisable(GLES30.GL_CULL_FACE);
+        GLES30.glDisable(GLES30.GL_BLEND);
+        float[] ident = new float[16];
+        Matrix.setIdentityM(ident, 0);
+        GLES30.glUniformMatrix4fv(uni("uModel"), 1, false, ident, 0);
+        for (int c = 0; c < CASCADES; c++) {
+            float end = shadowEnd[c], start = shadowStart[c];
+            float mid = (start + end) * 0.5f;
+            float radius = (end - start) * 0.60f + 9f;
+            cascadeSplit[c] = end;
+            float cx = cam[0] + fx * mid, cz = cam[2] + fz * mid;
+            float cy = Math.max(0.5f, cam[1] + fy * mid);
+            GLES30.glFramebufferTextureLayer(GLES30.GL_FRAMEBUFFER, GLES30.GL_DEPTH_ATTACHMENT,
+                    shadowTex, 0, c);
+            GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT);
+            Matrix.setLookAtM(lview, 0,
+                    cx + SUN[0] * radius * 2.0f, cy + SUN[1] * radius * 2.0f + 2f, cz + SUN[2] * radius * 2.0f,
+                    cx, cy, cz, 0f, 1f, 0f);
+            Matrix.orthoM(lproj, 0, -radius, radius, -radius, radius, 0.1f, radius * 5.0f);
+            Matrix.multiplyMM(lvp, 0, lproj, 0, lview, 0);
+            System.arraycopy(lvp, 0, lightVP, c * 16, 16);
+            GLES30.glUniformMatrix4fv(uni("uLightVP"), 1, false, lvp, 0);
+            if (terrNear != null) terrNear.drawShadow(cam[0], cam[2], end);
+            if (terrFar != null && c == CASCADES - 1) terrFar.drawShadow(cam[0], cam[2], end * 1.6f);
+            drawCarsShadow();
+        }
+        cascadeSplit[3] = CASCADES;
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+        GLES30.glDrawBuffers(1, new int[]{GLES30.GL_COLOR_ATTACHMENT0}, 0);
+        GLES30.glEnable(GLES30.GL_CULL_FACE);
+    }
+
+    /** إسقاط ظل السيارات (هيئات + عجلات) بدون مواد. */
+    void drawCarsShadow() {
+        if (game == null) return;
+        for (Core.Car c : game.cars) {
+            int ci = specIndex(c);
+            if (gpu[ci] == null) continue;
+            if (!nearCamera(c, 130f)) continue;
+            float roll = Core.clamp(-c.ay * 0.006f, -0.09f, 0.09f);
+            float pitch = Core.clamp(c.ax * 0.005f, -0.07f, 0.07f);
+            bodyMatrix(model, c, roll, pitch);
+            GLES30.glUniformMatrix4fv(uni("uModel"), 1, false, model, 0);
+            GpuModel g = gpu[ci];
+            for (int k = 0; k < g.vbo.length; k++) {
+                if (g.icount[k] <= 0) continue;
+                GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, g.vbo[k]);
+                GLES30.glEnableVertexAttribArray(0);
+                GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 32, 0);
+                GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, g.ibo[k]);
+                GLES30.glDrawElements(GLES30.GL_TRIANGLES, g.icount[k], GLES30.GL_UNSIGNED_INT, 0);
+            }
+        }
+    }
+
+    /** مطر: ٧٠٠ قطرة كشرائط رأسية حول الكاميرا (تُزاح معها كل إطار). */
+    void buildRain() {
+        int n = 700;
+        java.nio.FloatBuffer b = java.nio.ByteBuffer.allocateDirect(n * 6 * 9 * 4)
+                .order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer();
+        java.util.Random r = new java.util.Random(12345);
+        for (int i = 0; i < n; i++) {
+            float x = (r.nextFloat() * 2f - 1f) * 24f;
+            float z = (r.nextFloat() * 2f - 1f) * 24f;
+            float y = r.nextFloat() * 20f;
+            float len = 0.7f + r.nextFloat() * 0.9f;
+            float w = 0.035f + r.nextFloat() * 0.03f;
+            float a = 0.18f + r.nextFloat() * 0.32f;
+            float ang = r.nextFloat() * 6.2832f;
+            float dx = (float) Math.cos(ang) * w, dz = (float) Math.sin(ang) * w;
+            // مثلثان يشكّلان شريطاً رأسياً
+            putV(b, x - dx, y, z - dz, 0f, 0f, a);
+            putV(b, x + dx, y, z + dz, 1f, 0f, a);
+            putV(b, x + dx, y - len, z + dz, 1f, 1f, a);
+            putV(b, x - dx, y, z - dz, 0f, 0f, a);
+            putV(b, x + dx, y - len, z + dz, 1f, 1f, a);
+            putV(b, x - dx, y - len, z - dz, 0f, 1f, a);
+        }
+        b.position(0);
+        int[] v = new int[2];
+        GLES30.glGenBuffers(1, v, 0);
+        rainVbo = v[0];
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, rainVbo);
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, n * 6 * 9 * 4, b, GLES30.GL_STATIC_DRAW);
+        GLES30.glGenVertexArrays(1, v, 0);
+        rainVaoB = v[0];
+        GLES30.glBindVertexArray(rainVaoB);
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, rainVbo);
+        GLES30.glEnableVertexAttribArray(0);
+        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 36, 0);
+        GLES30.glEnableVertexAttribArray(1);
+        GLES30.glVertexAttribPointer(1, 2, GLES30.GL_FLOAT, false, 36, 12);
+        GLES30.glEnableVertexAttribArray(2);
+        GLES30.glVertexAttribPointer(2, 4, GLES30.GL_FLOAT, false, 36, 20);
+        GLES30.glBindVertexArray(0);
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0);
+        rainN = n * 6;
+    }
+
+    static void putV(java.nio.FloatBuffer b, float x, float y, float z, float u, float v, float a) {
+        b.put(x).put(y).put(z).put(u).put(v).put(0f).put(0f).put(0f).put(a);
+    }
+
+    void drawRain(float[] cam) {
+        if (rainVaoB == 0 || progRain == 0 || wetK < 0.04f) return;
+        use(progRain);
+        GLES30.glUniformMatrix4fv(uni("uProj"), 1, false, proj, 0);
+        // نزيح العرض بمقدار موضع الكاميرا لتبقى القطرات حولها دائماً
+        float[] v2 = new float[16];
+        System.arraycopy(view, 0, v2, 0, 16);
+        v2[12] += cam[0]; v2[13] += cam[1]; v2[14] += cam[2];
+        GLES30.glUniformMatrix4fv(uni("uView"), 1, false, v2, 0);
+        GLES30.glUniform3f(uni("uWind"), windVec[0], 0.4f, windVec[2]);
+        GLES30.glUniform3f(uni("uSunC"), SUNC[0], SUNC[1], SUNC[2]);
+        GLES30.glUniform3f(uni("uSkyC"), SKYC[0], SKYC[1], SKYC[2]);
+        GLES30.glUniform3f(uni("uSun"), SUN[0], SUN[1], SUN[2]);
+        GLES30.glUniform3f(uni("uCam"), cam[0], cam[1], cam[2]);
+        GLES30.glUniform3f(uni("uHazeC"), HAZE[0], HAZE[1], HAZE[2]);
+        GLES30.glUniform1f(uni("uFogD"), fogDens);
+        GLES30.glUniform1f(uni("uTime"), timeSec);
+        GLES30.glEnable(GLES30.GL_BLEND);
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA);
+        GLES30.glDepthMask(false);
+        GLES30.glBindVertexArray(rainVaoB);
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, rainN);
+        GLES30.glBindVertexArray(0);
+        GLES30.glDepthMask(true);
+        GLES30.glDisable(GLES30.GL_BLEND);
+    }
+
+    /** طيور: جسم + جناحان، تطير في دوائر فوق البحر. */
+    void buildBirds() {
+        java.nio.FloatBuffer b = java.nio.ByteBuffer.allocateDirect(18 * 9 * 4)
+                .order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer();
+        // جسم (مثلثان)
+        float[][] body = {
+                {0, 0, 0.30f, 0, 0.4f, 1}, {0.055f, 0, -0.10f, 0, 0.4f, 1}, {-0.055f, 0, -0.10f, 0, 0.4f, 1},
+                {0, 0.02f, -0.06f, 0, 0.4f, 1}, {0, 0, -0.34f, 0, 0.4f, 1}, {0, -0.02f, -0.06f, 0, 0.4f, 1}};
+        for (float[] v : body) b.put(v[0]).put(v[1]).put(v[2]).put(0f).put(v[3]).put(v[4]).put(v[5]).put(0.95f).put(0.93f);
+        // جناح أيمن + أيسر (مثلث كل منهما)
+        float[][] wing = {
+                {0.05f, 0, 0.02f, 1}, {0.10f, 0, -0.10f, 0},
+                {0.62f, 0.05f, -0.06f, 0}, {1f, 0.95f, 0.92f, 1}};
+        b.put(wing[0][0]).put(wing[0][1]).put(wing[0][2]).put(0.3f).put(wing[0][3]).put(1f).put(1f).put(1f).put(0.95f);
+        b.put(wing[1][0]).put(wing[1][1]).put(wing[1][2]).put(0.3f).put(wing[1][3]).put(1f).put(1f).put(1f).put(0.95f);
+        b.put(wing[2][0]).put(wing[2][1]).put(wing[2][2]).put(0.3f).put(wing[2][3]).put(1f).put(1f).put(1f).put(0.95f);
+        b.put(-wing[0][0]).put(wing[0][1]).put(wing[0][2]).put(-0.3f).put(wing[0][3]).put(1f).put(1f).put(1f).put(0.95f);
+        b.put(-wing[2][0]).put(wing[2][1]).put(wing[2][2]).put(-0.3f).put(wing[2][3]).put(1f).put(1f).put(1f).put(0.95f);
+        b.put(-wing[1][0]).put(wing[1][1]).put(wing[1][2]).put(-0.3f).put(wing[1][3]).put(1f).put(1f).put(1f).put(0.95f);
+        b.position(0);
+        int[] v = new int[2];
+        GLES30.glGenBuffers(1, v, 0);
+        birdVboB = v[0];
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, birdVboB);
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, 18 * 9 * 4, b, GLES30.GL_STATIC_DRAW);
+        GLES30.glGenVertexArrays(1, v, 0);
+        birdVaoB = v[0];
+        GLES30.glBindVertexArray(birdVaoB);
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, birdVboB);
+        GLES30.glEnableVertexAttribArray(0);
+        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 36, 0);
+        GLES30.glEnableVertexAttribArray(1);
+        GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 36, 12);
+        GLES30.glEnableVertexAttribArray(2);
+        GLES30.glVertexAttribPointer(2, 3, GLES30.GL_FLOAT, false, 36, 24);
+        GLES30.glBindVertexArray(0);
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0);
+        birdCountB = 14;
+    }
+
+    void drawBirds(float[] cam) {
+        if (birdVaoB == 0 || progBird == 0) return;
+        use(progBird);
+        GLES30.glUniformMatrix4fv(uni("uProj"), 1, false, proj, 0);
+        GLES30.glUniformMatrix4fv(uni("uView"), 1, false, view, 0);
+        GLES30.glUniform3f(uni("uSun"), SUN[0], SUN[1], SUN[2]);
+        GLES30.glUniform3f(uni("uSunC"), SUNC[0], SUNC[1], SUNC[2]);
+        GLES30.glUniform3f(uni("uSkyC"), SKYC[0], SKYC[1], SKYC[2]);
+        GLES30.glUniform3f(uni("uCam"), cam[0], cam[1], cam[2]);
+        GLES30.glUniform3f(uni("uHazeC"), HAZE[0], HAZE[1], HAZE[2]);
+        GLES30.glUniform1f(uni("uFogD"), fogDens);
+        GLES30.glUniform1f(uni("uTime"), timeSec);
+        GLES30.glUniform1f(uni("uNight"), nightK);
+        GLES30.glDisable(GLES30.GL_CULL_FACE);
+        GLES30.glBindVertexArray(birdVaoB);
+        float[] nm = new float[9];
+        for (int i = 0; i < birdCountB; i++) {
+            float ph = (float) i / birdCountB;
+            float t = timeSec * (0.14f + ph * 0.03f) + ph * 6.2832f;
+            float rad = 46f + ph * 70f;
+            float bx = cam[0] + (float) Math.cos(t) * rad;
+            float bz = cam[2] + (float) Math.sin(t) * rad;
+            float by = 16f + ph * 26f + (float) Math.sin(timeSec * 0.7f + ph * 4f) * 1.6f;
+            float flap = (float) Math.sin(timeSec * 7.5f + ph * 5f);
+            Matrix.setIdentityM(model, 0);
+            Matrix.translateM(model, 0, bx, by, bz);
+            Matrix.rotateM(model, 0, (float) Math.toDegrees(-t) - 90f, 0, 1, 0);
+            Matrix.scaleM(model, 0, 1.6f, 1.0f + flap * 0.55f, 1.6f);
+            GLES30.glUniformMatrix4fv(uni("uModel"), 1, false, model, 0);
+            normalMat3(model, nm);
+            GLES30.glUniformMatrix3fv(uni("uNrmM"), 1, false, nm, 0);
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 18);
+        }
+        GLES30.glBindVertexArray(0);
+        GLES30.glEnable(GLES30.GL_CULL_FACE);
     }
 
     /** يحسب موضع الشمس على الشاشة (لشعلة العدسة) ومدى قوة البلوم/التمويه الحراري. */
@@ -1554,7 +4557,7 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glUniform3f(tuSun, SUN[0], SUN[1], SUN[2]);
         GLES30.glUniform3f(tuCam, cam[0], cam[1], cam[2]);
         GLES30.glUniform3f(tuFogC, FOG[0], FOG[1], FOG[2]);
-        GLES30.glUniform1f(tuFogD, FOGDENS);
+        GLES30.glUniform1f(tuFogD, fogDens);
         bindTerrTex();
         float dirX = Math.abs(game.camTarget[0] - cam[0]) + Math.abs(game.camTarget[2] - cam[2]);
         float ddx = 0, ddz = 0;
@@ -1628,7 +4631,7 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glUniformMatrix4fv(skView, 1, false, view, 0);
         GLES30.glUniform3f(skCam, game.cam[0], game.cam[1], game.cam[2]);
         GLES30.glUniform3f(skFogC, FOG[0], FOG[1], FOG[2]);
-        GLES30.glUniform1f(skFogD, FOGDENS);
+        GLES30.glUniform1f(skFogD, fogDens);
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, skidVbo);
         int st = 6 * 4;
         GLES30.glEnableVertexAttribArray(0);
@@ -1758,7 +4761,7 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glUniform3f(uSun, SUN[0], SUN[1], SUN[2]);
         GLES30.glUniform3f(uCam, game.cam[0], game.cam[1], game.cam[2]);
         GLES30.glUniform3f(uFogC, FOG[0], FOG[1], FOG[2]);
-        GLES30.glUniform1f(uFogD, FOGDENS);
+        GLES30.glUniform1f(uFogD, fogDens);
         GLES30.glUniform1f(uUnlit, 0f);
         GLES30.glUniform1f(uSpec, 0.08f);
         for (Core.Car c : game.cars) {
@@ -1823,7 +4826,7 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glUniformMatrix4fv(soView, 1, false, view, 0);
         GLES30.glUniform3f(soCam, game.cam[0], game.cam[1], game.cam[2]);
         GLES30.glUniform3f(soFogC, FOG[0], FOG[1], FOG[2]);
-        GLES30.glUniform1f(soFogD, FOGDENS);
+        GLES30.glUniform1f(soFogD, fogDens);
         GLES30.glUniform1f(soSoft, 1f);
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, softVbo);
         GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, softN * 9 * 4, softBuf, GLES30.GL_DYNAMIC_DRAW);
@@ -1965,7 +4968,7 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glUniform3f(veSun, SUN[0], SUN[1], SUN[2]);
         GLES30.glUniform3f(veCam, cam[0], cam[1], cam[2]);
         GLES30.glUniform3f(veFogC, FOG[0], FOG[1], FOG[2]);
-        GLES30.glUniform1f(veFogD, FOGDENS);
+        GLES30.glUniform1f(veFogD, fogDens);
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texVeg);
         GLES30.glUniform1i(veTex, 0);
@@ -1994,7 +4997,7 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glUniform3f(cuSun, SUN[0], SUN[1], SUN[2]);
         GLES30.glUniform3f(cuCam, game.cam[0], game.cam[1], game.cam[2]);
         GLES30.glUniform3f(cuFogC, FOG[0], FOG[1], FOG[2]);
-        GLES30.glUniform1f(cuFogD, FOGDENS);
+        GLES30.glUniform1f(cuFogD, fogDens);
         GLES30.glUniform1f(cuAlpha, 1f);
         if (texSky != 0) {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE1);
@@ -2037,7 +5040,7 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glUniform3f(uSun, SUN[0], SUN[1], SUN[2]);
         GLES30.glUniform3f(uCam, game.cam[0], game.cam[1], game.cam[2]);
         GLES30.glUniform3f(uFogC, FOG[0], FOG[1], FOG[2]);
-        GLES30.glUniform1f(uFogD, FOGDENS);
+        GLES30.glUniform1f(uFogD, fogDens);
         GLES30.glUniform1f(uUnlit, 0f);
         GLES30.glUniform1f(uSpec, 1.15f);
         for (Core.Car c : list) {

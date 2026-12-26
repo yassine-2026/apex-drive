@@ -4,6 +4,7 @@ import json, base64, struct, os, sys
 
 ROOT = '/home/user/apex_mobile/'
 S = json.load(open('/tmp/sh.json'))
+S['FS_EMPTY'] = '#version 300 es\nprecision mediump float;\nvoid main(){}'
 A = ROOT + 'app/assets/world/'
 
 
