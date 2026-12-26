@@ -205,6 +205,8 @@ final class Core {
         float muF, muR, wheelR, steerMax, lsd, engineInertia;
         boolean awd; float rollFront;
         float[] color, accent;
+        /** موضع عين السائق داخل السيارة (إحداثيات محلية: +x يسار، +z أمام، y من الأرض). */
+        float[] eye = {0.36f, 1.16f, -0.28f};
 
         Spec(String id, String name, String desc, float mass, float wb, float cgH, float tw,
              float torqueMax, float peakRpm, float redline, float idle,
@@ -248,6 +250,13 @@ final class Core {
                     1.34f, 1.32f, 0.340f, 32f, 0.54f, 0.24f,
                     new float[]{0.90f, 0.66f, 0.06f}, new float[]{0.06f, 0.06f, 0.06f})
         };
+
+        static {
+            // مواضع عيون السائقين الحقيقية (مشتقة من موضع عجلة القيادة في كل مجسم glTF)
+            CARS[0].eye = new float[]{0.36f, 1.24f, -0.32f};   // هاتش
+            CARS[1].eye = new float[]{0.34f, 1.15f, -0.42f};   // كوبيه
+            CARS[2].eye = new float[]{0.35f, 1.06f, -0.22f};   // سوبركار (منخفضة)
+        }
     }
 
     static final class Input { float steer, throttle, brake, hand; boolean auto = true; }
@@ -342,6 +351,11 @@ final class Core {
 
         /* ---------- خطوة فيزيائية واحدة ---------- */
         void step(float dt, Input in, Assist as) {
+            step(dt, in, as, 12000f);
+        }
+
+        /** ‏subRate: عدد خطوات نموذج الإطار في الثانية (12000 للاعب، أقل للسيارات البعيدة). */
+        void step(float dt, Input in, Assist as, float subRate) {
             final Spec sp = spec;
             final float m = sp.mass, L = sp.wheelbase, aF = L * 0.47f, bR = L * 0.53f;
             final float tw = sp.tw, R = sp.wheelR;
@@ -476,7 +490,7 @@ final class Core {
                 float share = sp.awd ? 0.25f : 0.5f;
                 Ieff[i] = IwBase + (driven ? reflected * share : 0f);
             }
-            int nSub = Math.max(1, Math.round(dt * 12000f));
+            int nSub = Math.max(1, Math.round(dt * subRate));
             float subDt = dt / nSub;
             float[] fxW = new float[4], fybW = new float[4];
             for (int sIdx = 0; sIdx < nSub; sIdx++) {

@@ -29,6 +29,7 @@ public final class Terrain {
     public int chunkCells;        // ‏خلايا كل قطعة
     public float yOffset;         // ‏إزاحة رأسية
     public float drawDistance = 2000f;
+    public float[] cyMin, cyMax;  // ‏حدود ارتفاع كل قطعة (للاستبعاد المخروطي)
 
     public int[] vao, vbo, ibo, count;
     public int nchunks;
@@ -86,6 +87,8 @@ public final class Terrain {
         vbo = new int[nchunks];
         ibo = new int[nchunks];
         count = new int[nchunks];
+        cyMin = new float[nchunks];
+        cyMax = new float[nchunks];
         GLES30.glGenVertexArrays(nchunks, vao, 0);
         GLES30.glGenBuffers(nchunks, vbo, 0);
         GLES30.glGenBuffers(nchunks, ibo, 0);
@@ -98,6 +101,7 @@ public final class Terrain {
             for (int cx = 0; cx < cu; cx++) {
                 int ci = cz * cu + cx;
                 int vcount = 0;
+                float ylo = Float.MAX_VALUE, yhi = -Float.MAX_VALUE;
                 for (int jz = 0; jz <= cells; jz++) {
                     int gz = cz * cells + jz;
                     if (gz > n - 1) gz = n - 1;
@@ -116,6 +120,8 @@ public final class Terrain {
                         float nx = -dhdx, ny = 1f, nz2 = -dhdz;
                         float ln = (float) Math.sqrt(nx * nx + 1 + nz2 * nz2);
                         nx /= ln; ny /= ln; nz2 /= ln;
+                        if (py < ylo) ylo = py;
+                        if (py > yhi) yhi = py;
                         int o = vcount * 9;
                         vb[o] = px; vb[o + 1] = py; vb[o + 2] = pz;
                         vb[o + 3] = nx; vb[o + 4] = ny; vb[o + 5] = nz2;
@@ -141,6 +147,8 @@ public final class Terrain {
                     }
                 }
                 count[ci] = ic;
+                cyMin[ci] = ylo - 1.5f;
+                cyMax[ci] = yhi + 1.5f;
                 upload(ci, vb, vcount * 9, ib, ic);
             }
         }
@@ -168,10 +176,50 @@ public final class Terrain {
         GLES30.glBindVertexArray(0);
     }
 
-    /** يرسم القطع القريبة فقط. */
+    /** مستويات المخروط الستة من مصفوفة العرض×الإسقاط (عمودية). */
+    public static void frustumPlanes(float[] m, float[] p) {
+        // ‏p: 6 مستويات × 4 (a,b,c,d)
+        float[] r0 = {m[0], m[4], m[8], m[12]};
+        float[] r1 = {m[1], m[5], m[9], m[13]};
+        float[] r2 = {m[2], m[6], m[10], m[14]};
+        float[] r3 = {m[3], m[7], m[11], m[15]};
+        float[][] pl = new float[6][4];
+        for (int i = 0; i < 4; i++) {
+            pl[0][i] = r3[i] + r0[i];   // يسار
+            pl[1][i] = r3[i] - r0[i];   // يمين
+            pl[2][i] = r3[i] + r1[i];   // أسفل
+            pl[3][i] = r3[i] - r1[i];   // أعلى
+            pl[4][i] = r3[i] + r2[i];   // قريب
+            pl[5][i] = r3[i] - r2[i];   // بعيد
+        }
+        for (int k = 0; k < 6; k++) {
+            float n = (float) Math.sqrt(pl[k][0] * pl[k][0] + pl[k][1] * pl[k][1] + pl[k][2] * pl[k][2]);
+            if (n < 1e-6f) n = 1f;
+            for (int i = 0; i < 4; i++) p[k * 4 + i] = pl[k][i] / n;
+        }
+    }
+
+    static boolean boxOutside(float[] p, float x0, float y0, float z0, float x1, float y1, float z1) {
+        for (int k = 0; k < 6; k++) {
+            float a = p[k * 4], b = p[k * 4 + 1], c = p[k * 4 + 2], d = p[k * 4 + 3];
+            // ‏رأس "الموجب": أقرب نقطة للمستوى
+            float px = a >= 0 ? x1 : x0;
+            float py = b >= 0 ? y1 : y0;
+            float pz = c >= 0 ? z1 : z0;
+            if (a * px + b * py + c * pz + d < 0f) return true;
+        }
+        return false;
+    }
+
+    /** يرسم القطع المرئية فقط (استبعاد مسافة + مخروط رؤية حقيقي). */
     public void draw(float camX, float camZ, float camDirX, float camDirZ) {
+        draw(camX, camZ, camDirX, camDirZ, null);
+    }
+
+    public void draw(float camX, float camZ, float camDirX, float camDirZ, float[] frustum) {
         if (vao == null) return;
         float dd = drawDistance;
+        float ext = chunkCells * step;
         for (int cz = 0; cz < cv; cz++) {
             for (int cx = 0; cx < cu; cx++) {
                 int ci = cz * cu + cx;
@@ -180,8 +228,12 @@ public final class Terrain {
                 float dx = ccx - camX, dz = ccz - camZ;
                 float d = (float) Math.sqrt(dx * dx + dz * dz);
                 if (d > dd) continue;
-                // ‏استبعاد ما خلف الكاميرا
-                if (d > 60f && (dx * camDirX + dz * camDirZ) < -d * 0.35f) continue;
+                if (frustum != null) {
+                    float x0 = minX + cx * ext, z0 = minZ + cz * ext;
+                    float hi = (cyMax != null ? cyMax[ci] : 3000f);
+                    float lo = (cyMin != null ? cyMin[ci] : -1000f);
+                    if (boxOutside(frustum, x0, lo, z0, x0 + ext, hi, z0 + ext)) continue;
+                }
                 GLES30.glBindVertexArray(vao[ci]);
                 GLES30.glDrawElements(GLES30.GL_TRIANGLES, count[ci], GLES30.GL_UNSIGNED_SHORT, 0);
             }

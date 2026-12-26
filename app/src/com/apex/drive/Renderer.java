@@ -286,6 +286,9 @@ public class Renderer implements GLSurfaceView.Renderer {
             "    float rockW=smoothstep(0.32,0.74,slope);\n" +
             "    rockW=clamp(rockW+smoothstep(120.0,300.0,vW.y-1850.0)*0.45,0.0,1.0);\n" +
             "    vec3 gA=s2l(texture(uTA,tuv).rgb);\n" +
+            "    vec3 gB=s2l(texture(uTA,tuv*0.317+vec2(0.37,0.61)).rgb);\n" +
+            "    vec3 gC=s2l(texture(uTA,tuv*1.83+vec2(0.11,0.29)).rgb);\n" +
+            "    gA=gA*0.62+gB*0.26+gC*0.12;\n" +
             "    float lum=dot(gA,vec3(0.30,0.59,0.11));\n" +
             "    gA=mix(vec3(lum),gA,0.80)*vec3(1.00,0.99,0.94);\n" +
             "    float macro=texture(uTA,vW.xz*0.0042).g;\n" +
@@ -351,21 +354,74 @@ public class Renderer implements GLSurfaceView.Renderer {
             "  vec3 F=F0+(vec3(1.0)-F0)*pow(1.0-NdotV,5.0);\n" +
             "  vec3 R=reflect(-V,N);\n" +
             "  float up=clamp(R.y*0.5+0.5,0.0,1.0);\n" +
-            "  vec3 env=mix(vec3(0.40,0.27,0.19),vec3(0.52,0.64,0.92),up);\n" +
-            "  env+=vec3(1.0,0.72,0.42)*pow(max(dot(R,L),0.0),20.0)*1.6;\n" +
+            "  vec3 env=mix(vec3(0.30,0.28,0.25),vec3(0.62,0.74,0.98),up)*1.95;\n" +
+            "  env+=vec3(1.0,0.74,0.44)*pow(max(dot(R,L),0.0),22.0)*2.4;\n" +
             "  vec3 diff=base.rgb*(1.0-metal*0.85);\n" +
             "  float shin=exp2(11.0*(1.0-rough));\n" +
             "  vec3 H=normalize(L+V);\n" +
             "  float spec=pow(max(dot(N,H),0.0),shin)*(shin+8.0)/22.0;\n" +
-            "  vec3 col=diff*(0.30+0.60*ndl)*vec3(1.08,1.00,0.90)\n" +
-            "          +diff*vec3(0.10,0.12,0.18)*max(N.y,0.0)\n" +
-            "          +F*env*(1.15-rough*0.5)\n" +
-            "          +vec3(1.0,0.90,0.72)*spec*0.6*(0.35+0.65*metal)\n" +
+            "  float rim=pow(1.0-NdotV,3.0);\n" +
+            "  vec3 col=diff*(0.44+0.62*ndl)*vec3(1.06,1.00,0.93)\n" +
+            "          +diff*vec3(0.13,0.15,0.21)*max(N.y,0.0)\n" +
+            "          +F*env*(1.30-rough*0.55)\n" +
+            "          +env*rim*0.55\n" +
+            "          +vec3(1.0,0.90,0.72)*spec*0.75*(0.35+0.65*metal)\n" +
             "          +uEmis;\n" +
             "  float d=length(uCam-vW);\n" +
             "  float f=1.0-exp(-pow(d*uFogD,2.0));\n" +
             "  col=mix(col,uFogC,clamp(f,0.0,0.97));\n" +
             "  oc=vec4(col,a);\n" +
+            "}";
+
+    /* ---- ظلال ناعمة حقيقية + دخان: قناع إشعاعي في الشيدر (لا مستطيلات سوداء) ---- */
+    static final String VS_SOFT = "#version 300 es\n" +
+            "layout(location=0) in vec3 aPos;\n" +
+            "layout(location=1) in vec2 aUV;\n" +
+            "layout(location=2) in vec4 aCol;\n" +
+            "uniform mat4 uProj,uView;\n" +
+            "out vec2 vUV; out vec4 vCol; out vec3 vW;\n" +
+            "void main(){ vUV=aUV; vCol=aCol; vW=aPos; gl_Position=uProj*uView*vec4(aPos,1.0); }";
+
+    static final String FS_SOFT = "#version 300 es\n" +
+            "precision highp float;\n" +
+            "in vec2 vUV; in vec4 vCol; in vec3 vW;\n" +
+            "uniform vec3 uCam,uFogC; uniform float uFogD,uSoft;\n" +
+            "out vec4 oc;\n" +
+            "void main(){\n" +
+            "  vec2 d=vUV-0.5; float r=length(d)*2.0;\n" +
+            "  float mask=1.0-smoothstep(0.25,1.0,r);\n" +
+            "  float a=vCol.a*mask*uSoft;\n" +
+            "  if(a<0.004) discard;\n" +
+            "  float dist=length(uCam-vW);\n" +
+            "  float f=1.0-exp(-pow(dist*uFogD,2.0));\n" +
+            "  oc=vec4(mix(vCol.rgb,uFogC,clamp(f,0.0,0.9)),a);\n" +
+            "}";
+
+    /* ---- شجر: sprite نباتي باختبار شفافية وحجب ظل بسيط ---- */
+    static final String VS_VEG = "#version 300 es\n" +
+            "layout(location=0) in vec3 aPos;\n" +
+            "layout(location=1) in vec2 aUV;\n" +
+            "layout(location=2) in float aTint;\n" +
+            "uniform mat4 uProj,uView;\n" +
+            "out vec2 vUV; out vec3 vW; out float vT;\n" +
+            "void main(){ vUV=aUV; vT=aTint; vW=aPos; gl_Position=uProj*uView*vec4(aPos,1.0); }";
+
+    static final String FS_VEG = "#version 300 es\n" +
+            "precision highp float;\n" +
+            "in vec2 vUV; in vec3 vW; in float vT;\n" +
+            "uniform sampler2D uTex; uniform vec3 uSun,uCam,uFogC; uniform float uFogD;\n" +
+            "out vec4 oc;\n" +
+            "void main(){\n" +
+            "  vec4 tx=texture(uTex,vUV);\n" +
+            "  if(tx.a<0.35) discard;\n" +
+            "  vec3 base=tx.rgb*vT;\n" +
+            "  vec3 L=normalize(uSun);\n" +
+            "  float ndl=0.62+0.38*abs(L.y);\n" +
+            "  vec3 col=base*(0.55+0.75*ndl)*vec3(1.05,1.00,0.92)*1.05;\n" +
+            "  float dist=length(uCam-vW);\n" +
+            "  float f=1.0-exp(-pow(dist*uFogD,2.0));\n" +
+            "  col=mix(col,uFogC,clamp(f,0.0,0.95));\n" +
+            "  oc=vec4(col,1.0);\n" +
             "}";
 
     /** تصدير الشيدرات الحقيقية لاختبارها في WebGL (مرآة مطابقة لما يعمل على الجهاز). */
@@ -428,6 +484,23 @@ public class Renderer implements GLSurfaceView.Renderer {
         cuCutoff = GLES30.glGetUniformLocation(progCar, "uCutoff");
         cuEmis = GLES30.glGetUniformLocation(progCar, "uEmis");
 
+        progSoft = compile(VS_SOFT, FS_SOFT);
+        soProj = GLES30.glGetUniformLocation(progSoft, "uProj");
+        soView = GLES30.glGetUniformLocation(progSoft, "uView");
+        soCam = GLES30.glGetUniformLocation(progSoft, "uCam");
+        soFogC = GLES30.glGetUniformLocation(progSoft, "uFogC");
+        soFogD = GLES30.glGetUniformLocation(progSoft, "uFogD");
+        soSoft = GLES30.glGetUniformLocation(progSoft, "uSoft");
+
+        progVeg = compile(VS_VEG, FS_VEG);
+        veProj = GLES30.glGetUniformLocation(progVeg, "uProj");
+        veView = GLES30.glGetUniformLocation(progVeg, "uView");
+        veSun = GLES30.glGetUniformLocation(progVeg, "uSun");
+        veCam = GLES30.glGetUniformLocation(progVeg, "uCam");
+        veFogC = GLES30.glGetUniformLocation(progVeg, "uFogC");
+        veFogD = GLES30.glGetUniformLocation(progVeg, "uFogD");
+        veTex = GLES30.glGetUniformLocation(progVeg, "uTex");
+
         progSky = compile(VS_SKY, FS_SKY);
         suInvVP = GLES30.glGetUniformLocation(progSky, "uInvVP");
         suSun = GLES30.glGetUniformLocation(progSky, "uSunDir");
@@ -461,6 +534,9 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, skidCapQuads * 6 * 9 * 4, skidBuf,
                 GLES30.GL_DYNAMIC_DRAW);
         GLES30.glGenBuffers(1, b, 0); dynVbo = b[0];
+        GLES30.glGenBuffers(1, b, 0); softVbo = b[0];
+        softBuf = ByteBuffer.allocateDirect(softCapVerts * 9 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+        if (assets != null) buildVegetation();
     }
 
     /** يُحمّل التضاريس الحقيقية والنُسخ الحقيقية من الأصول. */
@@ -743,12 +819,12 @@ public class Renderer implements GLSurfaceView.Renderer {
         // حلقة جبال بعيدة (صور ظلية)
         MeshBuilder mb = farMesh = new MeshBuilder();
         int segs = 128;
-        float R0 = 2600f, R1 = 3400f;
+        float R0 = 2380f, R1 = 3300f;
         Random rnd = new Random(7);
         for (int i = 0; i < segs; i++) {
             double a0 = Math.PI * 2 * i / segs, a1 = Math.PI * 2 * (i + 1) / segs;
-            float h = 120f + 190f * (float) Math.abs(Math.sin(i * 0.7) * Math.cos(i * 0.31));
-            float[] c = {0.36f, 0.31f, 0.34f};
+            float h = 180f + 320f * (float) Math.abs(Math.sin(i * 0.7) * Math.cos(i * 0.31) * Math.sin(i * 0.13 + 1.7));
+            float[] c = {0.255f, 0.300f, 0.255f};
             float x0 = (float) Math.cos(a0) * R0, z0 = (float) Math.sin(a0) * R0;
             float x1 = (float) Math.cos(a1) * R0, z1 = (float) Math.sin(a1) * R0;
             float x0b = (float) Math.cos(a0) * R1, z0b = (float) Math.sin(a0) * R1;
@@ -898,7 +974,10 @@ public class Renderer implements GLSurfaceView.Renderer {
 
         // مصفوفة العرض
         Matrix.setLookAtM(view, 0, cam[0], cam[1], cam[2], target[0], target[1], target[2], 0, 1, 0);
-        Matrix.perspectiveM(proj, 0, fov, (float) wpx / Math.max(1, hpx), 0.25f, 4200f);
+        float nearP = (game.camMode == 1) ? 0.12f : 0.25f;
+        Matrix.perspectiveM(proj, 0, fov, (float) wpx / Math.max(1, hpx), nearP, 4200f);
+        Matrix.multiplyMM(vpTmp, 0, proj, 0, view, 0);
+        Terrain.frustumPlanes(vpTmp, frustum);
 
         // السماء (HDRI حقيقية من جبال الألب)
         GLES30.glDisable(GLES30.GL_DEPTH_TEST);
@@ -920,7 +999,8 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glDepthMask(true);
 
         // ---- التضاريس الحقيقية + الأسفلت الحقيقي
-        drawTerrain(cam);
+        drawTerrain(cam, frustum);
+        drawVegetation(cam);
 
         GLES30.glUseProgram(progMain);
         GLES30.glUniformMatrix4fv(uProj, 1, false, proj, 0);
@@ -943,7 +1023,7 @@ public class Renderer implements GLSurfaceView.Renderer {
     }
 
     /** يرسم التضاريس الحقيقية (قريبة + بعيدة) ثم سطح الأسفلت الحقيقي. */
-    void drawTerrain(float[] cam) {
+    void drawTerrain(float[] cam, float[] fr) {
         if (progTerr == 0) return;
         GLES30.glUseProgram(progTerr);
         GLES30.glUniformMatrix4fv(tuProj, 1, false, proj, 0);
@@ -963,8 +1043,8 @@ public class Renderer implements GLSurfaceView.Renderer {
         }
         // التضاريس
         GLES30.glUniform1f(tuMode, 0f);
-        if (terrFar != null) terrFar.draw(cam[0], cam[2], ddx, ddz);
-        if (terrNear != null) terrNear.draw(cam[0], cam[2], ddx, ddz);
+        if (terrFar != null) terrFar.draw(cam[0], cam[2], ddx, ddz, fr);
+        if (terrNear != null) terrNear.draw(cam[0], cam[2], ddx, ddz, fr);
         // الأسفلت
         if (roadVao != 0) {
             GLES30.glUniform1f(tuMode, 1f);
@@ -1023,60 +1103,225 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, skidCapQuads * 6);
     }
 
+    int progSoft, progVeg;
+    int soProj, soView, soCam, soFogC, soFogD, soSoft;
+    int veProj, veView, veSun, veCam, veFogC, veFogD, veTex;
+    int softVbo, softCapVerts = 6000;
+    java.nio.FloatBuffer softBuf;
+    int vegVbo, vegCount;
+    final float[] frustum = new float[24];
+    final float[] vpTmp = new float[16];
+
     float[] camArr = new float[3];
     int carIdxCounter = 0;
 
+    /* ================= ظلال ناعمة + دخان (شيدر بقناع إشعاعي) ================= */
+    int softN = 0;
+
+    void softQuad(float cx, float cy, float cz, float rx, float rz, float yaw,
+                  float r, float g, float b, float a) {
+        if (softN + 6 > softCapVerts) return;
+        float ch = (float) Math.cos(yaw), sh = (float) Math.sin(yaw);
+        // ‏المحوران: أمام (sh,ch) ويسار (ch,-sh)
+        float ax = sh * rz, az = ch * rz, bx = ch * rx, bz = -sh * rx;
+        float[] px = {cx - ax - bx, cx - ax + bx, cx + ax + bx, cx + ax - bx};
+        float[] pz = {cz - az - bz, cz - az + bz, cz + az + bz, cz + az - bz};
+        int[] order = {0, 1, 2, 0, 2, 3};
+        float[] uu = {0f, 1f, 1f, 0f, 1f, 0f};
+        float[] vv = {0f, 0f, 1f, 0f, 1f, 1f};
+        for (int i = 0; i < 6; i++) {
+            int k = order[i];
+            softBuf.put(px[k]); softBuf.put(cy); softBuf.put(pz[k]);
+            softBuf.put(uu[i]); softBuf.put(vv[i]);
+            softBuf.put(r); softBuf.put(g); softBuf.put(b); softBuf.put(a);
+        }
+        softN += 6;
+    }
+
+    /** يرسم كل الظلال الناعمة — يُستدعى قبل السيارات. */
+    void drawShadows() {
+        if (progSoft == 0 || game.player == null) return;
+        softBuf.clear();
+        softN = 0;
+        float sunY = Math.max(0.25f, SUN[1]);
+        for (Core.Car c : game.cars) {
+            float dxs = -SUN[0] / sunY * 0.75f, dzs = -SUN[2] / sunY * 0.75f;
+            float y = c.y + 0.045f;
+            // ظل مزدوج: نواة داكنة + هالة أوسع = انتقال ناعم واقعي
+            softQuad(c.x + dxs * 0.5f, y, c.z + dzs * 0.5f, 1.55f, 2.9f, c.h, 0.02f, 0.02f, 0.03f, 0.72f);
+            softQuad(c.x + dxs * 0.9f, y - 0.012f, c.z + dzs * 0.9f, 2.15f, 3.9f, c.h, 0.03f, 0.03f, 0.04f, 0.34f);
+        }
+        flushSoft(true);
+    }
+
+    /** دخان الإطارات — يُستدعى بعد السيارات. */
+    void drawSmoke() {
+        if (progSoft == 0 || game.player == null || game.smokeN == 0) return;
+        softBuf.clear();
+        softN = 0;
+        for (int i = 0; i < game.smokeN; i++) {
+            float[] sm = game.smoke[i];
+            float sz = sm[6] * (0.6f + sm[5] * 1.4f) * 1.6f;
+            float a = Math.max(0f, 1f - sm[5]) * 0.42f;
+            float gg = sm[7];
+            softQuad(sm[0], sm[1], sm[2], sz, sz, 0f, gg, gg * 0.98f, gg * 0.96f, a);
+        }
+        flushSoft(false);
+    }
+
+    void flushSoft(boolean depthWrite) {
+        if (softN == 0) return;
+        softBuf.position(0);
+        GLES30.glUseProgram(progSoft);
+        GLES30.glUniformMatrix4fv(soProj, 1, false, proj, 0);
+        GLES30.glUniformMatrix4fv(soView, 1, false, view, 0);
+        GLES30.glUniform3f(soCam, game.cam[0], game.cam[1], game.cam[2]);
+        GLES30.glUniform3f(soFogC, FOG[0], FOG[1], FOG[2]);
+        GLES30.glUniform1f(soFogD, FOGDENS);
+        GLES30.glUniform1f(soSoft, 1f);
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, softVbo);
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, softN * 9 * 4, softBuf, GLES30.GL_DYNAMIC_DRAW);
+        int st = 9 * 4;
+        GLES30.glEnableVertexAttribArray(0);
+        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, st, 0);
+        GLES30.glEnableVertexAttribArray(1);
+        GLES30.glVertexAttribPointer(1, 2, GLES30.GL_FLOAT, false, st, 12);
+        GLES30.glEnableVertexAttribArray(2);
+        GLES30.glVertexAttribPointer(2, 4, GLES30.GL_FLOAT, false, st, 20);
+        GLES30.glEnable(GLES30.GL_BLEND);
+        GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA);
+        GLES30.glDepthMask(depthWrite);
+        GLES30.glDepthFunc(GLES30.GL_LEQUAL);
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, softN);
+        GLES30.glDepthMask(true);
+        GLES30.glDisable(GLES30.GL_BLEND);
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0);
+    }
+
+    /* ================= الشجر (Poly Haven) ================= */
+    int texVeg = 0;
+
+    static float hash2(int x, int z) {
+        int h = x * 374761393 + z * 668265263;
+        h = (h ^ (h >> 13)) * 1274126177;
+        h = h ^ (h >> 16);
+        return (h & 0x7fffffff) / (float) 0x7fffffff;
+    }
+
+    static float vnoise(float x, float z) {
+        int xi = (int) Math.floor(x), zi = (int) Math.floor(z);
+        float fx = x - xi, fz = z - zi;
+        fx = fx * fx * (3 - 2 * fx); fz = fz * fz * (3 - 2 * fz);
+        float a = hash2(xi, zi), b = hash2(xi + 1, zi), c2 = hash2(xi, zi + 1), d = hash2(xi + 1, zi + 1);
+        return (a * (1 - fx) + b * fx) * (1 - fz) + (c2 * (1 - fx) + d * fx) * fz;
+    }
+
+    /** يزرع غابات الصنوبر الحقيقية على سفوح الوادي (قريبة + بعيدة) بعيداً عن الأسفلت. */
+    void buildVegetation() {
+        if (terrNear == null) return;
+        texVeg = loadTex("world/tex/tree_pine.png", true);
+        if (texVeg == 0) return;
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texVeg);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE);
+        java.util.ArrayList<Float> buf = new java.util.ArrayList<>();
+        int planted = plant(buf, terrNear, 16f, 860f, 6, 1f);
+        if (terrFar != null) planted += plant(buf, terrFar, 44f, 1750f, 24, 1.25f);
+        int nf = buf.size();
+        if (nf == 0) return;
+        float[] arr = new float[nf];
+        for (int i = 0; i < nf; i++) arr[i] = buf.get(i);
+        int[] b = new int[1];
+        GLES30.glGenBuffers(1, b, 0);
+        vegVbo = b[0];
+        vegCount = nf / 6;
+        FloatBuffer fb = ByteBuffer.allocateDirect(nf * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+        fb.put(arr).position(0);
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vegVbo);
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, nf * 4, fb, GLES30.GL_STATIC_DRAW);
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0);
+        modelStatus += ("شجر " + planted + " · ");
+    }
+
+    int plant(java.util.ArrayList<Float> buf, Terrain terr, float step, float half, int stride, float scale) {
+        int planted = 0;
+        for (float z = -half; z <= half; z += step) {
+            for (float x = -half; x <= half; x += step) {
+                int ix = (int) (x / step), iz = (int) (z / step);
+                float jx = x + (hash2(ix, iz) - 0.5f) * step * 0.95f;
+                float jz = z + (hash2(ix + 977, iz - 331) - 0.5f) * step * 0.95f;
+                float forest = vnoise(jx / 210f, jz / 210f) * 0.65f + vnoise(jx / 70f, jz / 70f) * 0.35f;
+                float dens = Core.clamp((forest - 0.40f) * 1.9f, 0f, 1f);
+                if (hash2(ix + 51, iz + 17) > dens * 0.92f) continue;
+                float y = terr.heightAt(jx, jz);
+                if (Float.isNaN(y)) continue;
+                float hx = terr.heightAt(jx + step * 0.5f, jz), hz = terr.heightAt(jx, jz + step * 0.5f);
+                if (Float.isNaN(hx) || Float.isNaN(hz)) continue;
+                float slope = Math.max(Math.abs(hx - y), Math.abs(hz - y)) / (step * 0.5f);
+                if (slope > 0.85f) continue;
+                float dmin = 1e9f;
+                for (int i = 0; i < track.N; i += stride) {
+                    float ddx = track.PX[i] - jx, ddz = track.PZ[i] - jz;
+                    float dd = ddx * ddx + ddz * ddz;
+                    if (dd < dmin) dmin = dd;
+                }
+                dmin = (float) Math.sqrt(dmin);
+                float near = Math.max(15f, step * 0.9f);
+                if (dmin < near) continue;
+                if (dmin < near * 2f && hash2(ix - 91, iz + 44) > 0.45f) continue;
+                float hgt = (4.2f + hash2(ix * 3, iz * 7) * 7.5f) * scale;
+                hgt *= 0.85f + Math.min(0.35f, (dmin - near) / 220f);
+                float wid = hgt * 0.433f;
+                float tint = 0.80f + hash2(ix + 7, iz + 13) * 0.42f;
+                float rot = hash2(ix - 5, iz + 29) * 6.2831f;
+                float by = y - 0.18f;
+                for (int k = 0; k < 3; k++) {
+                    double ang = rot + k * Math.PI / 3.0;
+                    float ax = (float) Math.cos(ang) * wid * 0.5f;
+                    float az = (float) Math.sin(ang) * wid * 0.5f;
+                    float[] vx = {jx - ax, jx + ax, jx + ax, jx - ax, jx + ax, jx - ax};
+                    float[] vy = {by, by, by + hgt, by, by + hgt, by + hgt};
+                    float[] vz = {jz - az, jz + az, jz + az, jz - az, jz + az, jz - az};
+                    float[] tu = {0f, 1f, 1f, 0f, 1f, 0f};
+                    float[] tv = {1f, 1f, 0f, 1f, 0f, 0f};
+                    for (int q = 0; q < 6; q++) {
+                        buf.add(vx[q]); buf.add(vy[q]); buf.add(vz[q]);
+                        buf.add(tu[q]); buf.add(tv[q]); buf.add(tint);
+                    }
+                }
+                planted++;
+            }
+        }
+        return planted;
+    }
+
+    void drawVegetation(float[] cam) {
+        if (vegVbo == 0 || texVeg == 0 || vegCount == 0) return;
+        GLES30.glUseProgram(progVeg);
+        GLES30.glUniformMatrix4fv(veProj, 1, false, proj, 0);
+        GLES30.glUniformMatrix4fv(veView, 1, false, view, 0);
+        GLES30.glUniform3f(veSun, SUN[0], SUN[1], SUN[2]);
+        GLES30.glUniform3f(veCam, cam[0], cam[1], cam[2]);
+        GLES30.glUniform3f(veFogC, FOG[0], FOG[1], FOG[2]);
+        GLES30.glUniform1f(veFogD, FOGDENS);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texVeg);
+        GLES30.glUniform1i(veTex, 0);
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vegVbo);
+        int st = 6 * 4;
+        GLES30.glEnableVertexAttribArray(0);
+        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, st, 0);
+        GLES30.glEnableVertexAttribArray(1);
+        GLES30.glVertexAttribPointer(1, 2, GLES30.GL_FLOAT, false, st, 12);
+        GLES30.glEnableVertexAttribArray(2);
+        GLES30.glVertexAttribPointer(2, 1, GLES30.GL_FLOAT, false, st, 20);
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, vegCount);
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0);
+    }
+
     void drawCarsAndFx() {
         List<Core.Car> cars = game.cars;
-        // --- بناء ديناميكي واحد: ظلال + دخان
-        MeshBuilder dyn = new MeshBuilder();
-        for (Core.Car c : cars) {
-            float y = c.y;
-            float[] sc = {0.08f, 0.07f, 0.06f};
-            float sh = (float) Math.sin(c.h), ch = (float) Math.cos(c.h);
-            float hw = 1.15f, hl = 2.4f;
-            float[] a = {c.x - hw * ch - hl * sh, y + 0.03f, c.z + hw * sh - hl * ch};
-            float[] b = {c.x + hw * ch - hl * sh, y + 0.03f, c.z - hw * sh - hl * ch};
-            float[] cc = {c.x + hw * ch + hl * sh, y + 0.03f, c.z - hw * sh + hl * ch};
-            float[] d = {c.x - hw * ch + hl * sh, y + 0.03f, c.z + hw * sh + hl * ch};
-            dyn.quad(a, b, cc, d, sc);
-        }
-        // دخان
-        for (int i = 0; i < game.smokeN; i++) {
-            float[] s = game.smoke[i];
-            float sz = s[6] * (0.6f + s[5] * 1.4f);
-            float alpha = Math.max(0f, 1f - s[5]);
-            float g = s[7];
-            float[] col = {g, g * 0.98f, g * 0.95f};
-            // بيلبورد بسيط (مستوى موازٍ للكاميرا تقريباً)
-            float cx = game.cam[0] - s[0], cz = game.cam[2] - s[2];
-            float l = (float) Math.hypot(cx, cz);
-            if (l < 1e-3f) l = 1;
-            float rx = -cz / l * sz * 0.5f, rz = cx / l * sz * 0.5f;
-            float[] a = {s[0] - rx, s[1] - sz * 0.5f, s[2] - rz};
-            float[] b = {s[0] + rx, s[1] - sz * 0.5f, s[2] + rz};
-            float[] c2 = {s[0] + rx, s[1] + sz * 0.5f, s[2] + rz};
-            float[] d2 = {s[0] - rx, s[1] + sz * 0.5f, s[2] - rz};
-            dyn.quad(a, b, c2, d2, new float[]{col[0], col[1], col[2]});
-        }
-        if (dyn.n > 0) {
-            vertTmp.clear();
-            vertTmp.put(dyn.data, 0, dyn.n);
-            vertTmp.position(0);
-            GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, dynVbo);
-            GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, dyn.n * 4, vertTmp, GLES30.GL_DYNAMIC_DRAW);
-            GLES30.glUniform1f(uUnlit, 1f);
-            GLES30.glUniform1f(uSpec, 0f);
-            Matrix.setIdentityM(model, 0);
-            GLES30.glUniformMatrix4fv(uModel, 1, false, model, 0);
-            GLES30.glDisable(GLES30.GL_DEPTH_TEST);
-            GLES30.glEnable(GLES30.GL_BLEND);
-            GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA);
-            bindMesh(dynVbo);
-            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, dyn.n / 9);
-            GLES30.glDisable(GLES30.GL_BLEND);
-            GLES30.glEnable(GLES30.GL_DEPTH_TEST);
-        }
+        drawShadows();
 
         // --- السيارات
         List<Core.Car> list = cars;
@@ -1146,6 +1391,7 @@ public class Renderer implements GLSurfaceView.Renderer {
                 GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, carWheelCount[ci]);
             }
         }
+        drawSmoke();
     }
 
     int specIndex(Core.Car c) {

@@ -22,8 +22,12 @@ public class Game {
     int laps = 3;
     final Core.Assist assists = new Core.Assist();
     boolean camManual = false;
-    int camMode = 0;               // 0 مطاردة، 1 كابينة، 2 سينمائية
+    int camMode = 0;               // 0 مطاردة، 1 داخل الكابينة، 2 غطاء المحرك، 3 سينمائية
     boolean hoodCam = false;
+    // نظر حرّ (سحب الإصبع) — يعمل في كل الكاميرات
+    volatile float lookYaw = 0, lookPitch = 0;      // من خيط الواجهة
+    float lookYawSm = 0, lookPitchSm = 0;            // مُنعَّم
+    static final int CAM_MODES = 4;
     boolean muted = false;
 
     float raceTime, countdown;
@@ -97,6 +101,7 @@ public class Game {
         }
         player = cars.get(0);
         camMode = 0;
+        lookYaw = lookPitch = lookYawSm = lookPitchSm = 0f;
         fov = 62f;
         cam[0] = player.x; cam[1] = player.y + 3; cam[2] = player.z;
         camTarget[0] = player.x; camTarget[1] = player.y + 1; camTarget[2] = player.z;
@@ -105,7 +110,7 @@ public class Game {
     /* ---------------- التحديث ---------------- */
     long lastNanos = 0;
     float accum = 0;
-    static final float FIXED = 1f / 600f;
+    static final float FIXED = 1f / 300f;      // 300 هرتز كافية تماماً مع خطوات فرعية 9000Hz
 
     float forcedDt = 0;      // للاختبار على JVM
 
@@ -161,7 +166,8 @@ public class Game {
         for (Core.AIDriver ai : ais) ai.update(dt, cars);
         for (Core.Car c : cars) {
             if (c.finished) { c.input.throttle = 0; c.input.brake = 0.35f; }
-            c.step(dt, c.input, c.isPlayer ? assists : ASSIST_AI);
+            // اللاعب بدقة كاملة، السيارات الأخرى بأقل (يوفّر ~60% من زمن الفيزياء)
+            c.step(dt, c.input, c.isPlayer ? assists : ASSIST_AI, c.isPlayer ? 9000f : 4200f);
             if (c.isPlayer) vmax = Math.max(vmax, c.kmh());
         }
         // تصادمات
@@ -231,40 +237,80 @@ public class Game {
             if (si != splitIdx) { splitIdx = si; if (si < splits.length) splits[si] = raceTime - lapStart; }
         }
 
-        // ---- كاميرا
+        // ---- كاميرا (مع نظر حرّ سلس + كابينة حقيقية)
         float spd = player.speed();
-        float fx = (float) Math.sin(player.h), fz = (float) Math.cos(player.h);
+        // تنعيم النظر + عودة تلقائية لاتجاه الحركة عند الإفلات
+        float kLook = 1f - (float) Math.exp(-dt * 9f);
+        lookYawSm += (lookYaw - lookYawSm) * kLook;
+        lookPitchSm += (lookPitch - lookPitchSm) * kLook;
         float dx, dy, dz, tx, ty, tz;
-        hoodCam = (camMode == 1);
+        hoodCam = (camMode == 1 || camMode == 2);
+        float hx = player.h + lookYawSm;
+        float fxS = (float) Math.sin(hx), fzS = (float) Math.cos(hx);
+        float pitchLook = lookPitchSm;
         if (camMode == 1) {
-            dx = player.x + fx * 0.45f; dy = player.y + 1.32f; dz = player.z + fz * 0.45f;
-            tx = player.x + fx * 30; ty = player.y + 1.4f; tz = player.z + fz * 30;
-            fov = 66f + Math.min(1f, spd / 70f) * 8f;
+            // ===== داخل الكابينة: موضع عين السائق الحقيقي لكل سيارة
+            float ex = player.spec.eye[0], ey = player.spec.eye[1], ez = player.spec.eye[2];
+            float sh2 = (float) Math.sin(player.h), ch2 = (float) Math.cos(player.h);
+            dx = player.x + ch2 * ex + sh2 * ez;
+            dy = player.y + ey;
+            dz = player.z - sh2 * ex + ch2 * ez;
+            float cp = (float) Math.cos(pitchLook), sp2 = (float) Math.sin(pitchLook);
+            tx = dx + fxS * 20f * cp;
+            ty = dy + sp2 * 20f - 0.6f;
+            tz = dz + fzS * 20f * cp;
+            fov = 74f;
         } else if (camMode == 2) {
-            dx = player.x - fx * 4.6f - 0.6f; dy = player.y + 1.95f; dz = player.z - fz * 4.6f;
-            tx = player.x + fx * 9; ty = player.y + 1.2f; tz = player.z + fz * 9;
+            // ===== غطاء المحرك
+            float sh2 = (float) Math.sin(player.h), ch2 = (float) Math.cos(player.h);
+            dx = player.x + sh2 * 0.55f;
+            dy = player.y + 1.16f;
+            dz = player.z + ch2 * 0.55f;
+            float cp = (float) Math.cos(pitchLook);
+            tx = dx + fxS * 22f * cp;
+            ty = dy + (float) Math.sin(pitchLook) * 22f - 0.45f;
+            tz = dz + fzS * 22f * cp;
             fov = 70f;
+        } else if (camMode == 3) {
+            // ===== سينمائية بعيدة
+            float az = player.h + 2.2f + lookYawSm;
+            float r = 13f;
+            dx = player.x - (float) Math.sin(az) * r;
+            dy = player.y + 3.4f + lookPitchSm * 6f;
+            dz = player.z - (float) Math.cos(az) * r;
+            tx = player.x;
+            ty = player.y + 1.0f;
+            tz = player.z;
+            fov = 58f;
         } else {
-            float back = 7.4f + Math.min(1f, spd / 60f) * 2.0f;
-            float side = -player.r * 0.55f;
-            dx = player.x - fx * back + (float) Math.cos(player.h) * side;
-            dy = player.y + 2.55f + Math.min(1f, spd / 80f) * 0.4f;
-            dz = player.z - fz * back - (float) Math.sin(player.h) * side;
-            tx = player.x + fx * 7; ty = player.y + 1.15f; tz = player.z + fz * 7;
-            fov = 62f + Math.min(1f, spd / 70f) * 11f;
+            // ===== مطاردة خارجية قابلة للدوران بالكامل
+            float back = 7.2f + Math.min(1f, spd / 60f) * 2.1f;
+            float el = 0.185f + Math.min(1f, spd / 90f) * 0.04f - lookPitchSm;
+            el = Core.clamp(el, -0.35f, 1.15f);
+            float r = back / Math.max(0.35f, (float) Math.cos(el));
+            dx = player.x - fxS * r * (float) Math.cos(el);
+            dz = player.z - fzS * r * (float) Math.cos(el);
+            dy = player.y + 0.55f + r * (float) Math.sin(el);
+            tx = player.x + fxS * 6f;
+            ty = player.y + 1.15f;
+            tz = player.z + fzS * 6f;
+            fov = 63f + Math.min(1f, spd / 70f) * 10f;
         }
-        // تعويض تأخر الكاميرا بالسرعة
-        float lam = (camMode == 1) ? 16f : 11f;
-        dx += player.vx / lam; dz += player.vz / lam;
-        tx += player.vx / lam * 0.92f; tz += player.vz / lam * 0.92f;
+        // تعويض تأخر الكاميرا بالسرعة (ثبات بصري عند التسارع)
+        if (camMode != 3) {
+            float lamP = (camMode == 1 || camMode == 2) ? 30f : 13f;
+            dx += player.vx / lamP; dz += player.vz / lamP;
+            tx += player.vx / lamP * 0.9f; tz += player.vz / lamP * 0.9f;
+        }
+        float lam = (camMode == 1 || camMode == 2) ? 30f : 11f;
         float k = 1f - (float) Math.exp(-dt * lam);
         cam[0] += (dx - cam[0]) * k;
         cam[1] += (dy - cam[1]) * k;
         cam[2] += (dz - cam[2]) * k;
-        camTarget[0] += (tx - camTarget[0]) * Math.min(1f, k * 1.5f);
-        camTarget[1] += (ty - camTarget[1]) * Math.min(1f, k * 1.5f);
-        camTarget[2] += (tz - camTarget[2]) * Math.min(1f, k * 1.5f);
-        camFov += (fov - camFov) * (1f - (float) Math.exp(-dt * 4f));
+        camTarget[0] += (tx - camTarget[0]) * Math.min(1f, k * 1.6f);
+        camTarget[1] += (ty - camTarget[1]) * Math.min(1f, k * 1.6f);
+        camTarget[2] += (tz - camTarget[2]) * Math.min(1f, k * 1.6f);
+        camFov += (fov - camFov) * (1f - (float) Math.exp(-dt * 5f));
 
         // ---- دخان + آثار إطارات
         for (int ci = 0; ci < cars.size(); ci++) {

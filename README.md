@@ -8,6 +8,22 @@ A complete racing game for Android written **from scratch**: Java + **OpenGL ES 
 
 ---
 
+## What's new in 2.1 — the phone-test fixes
+
+Everything below was reported after testing 2.0 on a real device, and every item was traced to its cause in the code.
+
+| Reported | Cause found | Fix in 2.1 |
+|---|---|---|
+| **Steering was inverted** (drag left → car turns right) | the touch handler mapped screen +x to positive steer angle, and in this physics convention positive steer = turn **left**; the drawn wheel also rotated the wrong way | sign corrected in `HudView` (`steer = down - dx`), wheel now rotates counter-clockwise for a left turn |
+| **Car jumps / stutters, no 60 fps** | physics ran 600 steps/s × 6 cars with a 12 000 Hz tyre sub-step integrator ≈ 72 000 sub-steps/s — a large share of one CPU core on a phone; terrain also drew every chunk in range | physics loop cut to **300 Hz** with the player at 9 000 Hz and the AI at 4 200 Hz sub-steps (**measured 0.291 → 0.175 ms per step, −40 %**), real **frustum culling** for terrain chunks (6-plane AABB test), Canvas HUD capped at 45 Hz |
+| **Black car body, unreal shadows** | the "shadow" under each car was a flat unlit quad with `alpha = 1.0` (opaque dark rectangle), and dark paint got almost no specular/environment light so it read as black plastic | new soft-shadow shader (radial mask, sun-offset double ellipse, depth-tested, alpha blended) + tyre smoke uses the same soft mask; car lighting reworked with real Fresnel layering and a 3× stronger sky environment term |
+| **Bad touch controls** | fill-style circles, small targets, dead zone logic; a second finger could steal the steering pointer | rebuilt: 3-spoke steering wheel that visibly turns, tall friction-ribbed pedals, dedicated handbrake, per-pointer roles by pointer id, ≥46 dp targets, press states |
+| **Broken main menu** | the layout put the mode row, car cards, laps and assists on one horizontal line; on a 16:9 phone the laps/assist buttons were **off-screen** and the start button overlapped the car card | menu fully re-laid out: computed top-down stack, left column = car cards + big start button, right column = mode / laps / assists, everything clamped to the screen, departures from `dp` replaced with measured sizes |
+| **"curtain wall" next to the road** | corridor grading only touched nodes within 29 m of the centre line, but blended over up to 420 m — outside 29 m the real terrain was kept, so a vertical step up to tens of metres appeared right beside the asphalt | corridor re-baked with an exact distance transform (`scipy.ndimage.distance_transform_edt`) over the whole grid: the road height field is propagated everywhere and the cut & fill now blends over 26–260 m with a continuous side slope — **no wall anywhere** |
+| **Grass not "2K"** | textures were downscaled to 1024 | road/ground/rock albedo **and** normal maps regenerated at **2048²** (roughness 1024²), ground albedo now sampled at three different scales + macro variation to kill the visible tiling |
+| **No trees, empty valley** | there was no vegetation at all | **Poly Haven `pine_tree_01`** (CC0) — the real photographed pine twig (albedo + alpha) is used as a vegetation sprite, scattered by forest-density noise over the real DEM (near field 16 m grid to ±860 m, far field 44 m grid to ±1750 m), kept off the asphalt and off cliffs, drawn with alpha-test in one static VBO |
+| **No cockpit / no free look** | camera had only chase / hood / cinematic | 4 cameras (**chase, cockpit, hood, cinematic**); the cockpit camera sits at each car's real driver-eye position (derived from the `Steering_Wheel` node in the GLB), so the modelled interior, dashboard and wheel are what you see; **free look** by dragging the middle of the screen in every view (yaw ±137°, pitch −31°…+49°), smoothed and auto-recentred on release |
+
 ## What's new in 2.0 — real map + real sound
 
 | | |
@@ -33,7 +49,7 @@ A complete racing game for Android written **from scratch**: Java + **OpenGL ES 
 
 | | |
 |---|---|
-| **Physics** | 4-wheel model at a fixed **600 Hz**: longitudinal/lateral slip, friction circle, load transfer, limited-slip diff, tyre relaxation length, implicit (backward-Euler) wheel solve, per-wheel ABS / TCS / ESP |
+| **Physics** | 4-wheel model at a fixed **300 Hz** (9 000 Hz tyre sub-steps): longitudinal/lateral slip, friction circle, load transfer, limited-slip diff, tyre relaxation length, implicit (backward-Euler) wheel solve, per-wheel ABS / TCS / ESP |
 | **Cars** | 3 real **glTF 2.0** models, ~110k triangles each, 59–60 PBR materials, 17–19 textures, full interiors, separate wheel nodes |
 | **Track** | 4.55 km circuit, 2274 samples every 2 m, **real road profile** from the DEM (max grade 9.3 %, mean 4.8 %), cut-and-fill corridor, kerbs, barriers, start gantry |
 | **AI** | 5 opponents: curvature-based speed planning, overtaking, recovery — 114–119 s laps, 0 s off-asphalt |
@@ -59,8 +75,9 @@ tools/build_preview.py ............. render the real shaders + real data in WebG
 
 1. **Elevation** — real tiles at zoom 15 (≈3.3 m/px) for the 1.9 km near field and zoom 13 for the 4.8 km horizon.
 2. **Road alignment** — the game's centre line is sampled against the DEM, smoothed with a 220 m Gaussian kernel and slope-limited to 9 %; the result is `world/track_profile.bin`, which **drives the physics** (`Core.Track.applyProfile`), so the car and the road mesh agree to 0.19 m.
-3. **Cut & fill** — the heightfield is graded along the corridor (flat within 9.4 m, blended back to the real terrain over an adaptive 26–420 m), then lowered 0.25 m under the asphalt to avoid z-fighting.
-4. **Shading** — sun shadow ray-march + sky occlusion are baked into `heightmap.bin` (`AHM2` format: `uint16` heights in cm + `uint8` light).
+3. **Cut & fill** — a distance transform gives every grid node its distance to the centre line *and* the road height at that nearest sample; the heightfield is then graded (flat within 9.4 m, shoulder ditch, blended back to the real terrain over an adaptive 26–260 m), and lowered 0.25 m under the asphalt to avoid z-fighting. The previous bucketed version stopped at 29 m and left a vertical step ("curtain wall") next to the road — the exact-distance version removed it.
+4. **Vegetation** — `tools/world_src/build_veg.py` extracts the real photographed pine shoot from Poly Haven `pine_tree_01` (diffuse + alpha channel → RGBA sprite); the game scatters it over the real heightfield at load time.
+5. **Shading** — sun shadow ray-march + sky occlusion are baked into `heightmap.bin` (`AHM2` format: `uint16` heights in cm + `uint8` light).
 
 Rendering: chunked terrain (`Terrain.java`, 56×56-cell chunks, 16-bit indices, frustum + distance culling), triplanar rock with slope+altitude blending, cotangent-frame normal mapping, ACES-ish tonemap.
 
@@ -83,12 +100,15 @@ audio mixer test .......... 3 cars × (engine + crash + drift): no NaN/Inf, peak
 glTF loader ............... 112,208 / 109,811 / 108,814 triangles, 17/17 and 19/19
                             textures decoded, load time 60–70 ms per model
 terrain ................... 1,949,096 triangles rendered (near 1.62 M + far 0.32 M + road)
-APK ....................... 11 MB, signed with v2+v3, assets: 12 MB cars + 3.8 MB world + 1.3 MB audio
+step cost ................. 0.175 ms per 6-car step (was 0.291 ms in 2.0, −40 %)
+New 2.1: vegetation ....... ~3 000 pine sprites in one VBO, 18 k triangles, zero per-frame cost
+APK ....................... 13 MB, signed with v2+v3, assets: 12 MB cars + 5 MB world + 1.3 MB audio
 ```
 
 **Honest limitations**
 
-* The game has never been executed on a physical phone here (the build sandbox has no `/dev/kvm`), so frame rate on a real device is unmeasured. The terrain is 1.95 M static triangles in a single pass with distance culling; on a modern phone GPU that is comfortable, on a very cheap one it may mean 30 fps instead of 60. `android:largeHeap` is enabled because the GLB cars are loaded through a hand-written parser.
+* The game has never been executed on a physical phone here (the build sandbox has no `/dev/kvm`), so frame rate on a real device is unmeasured. 2.1 cut the CPU cost of the simulation by 40 % and culls terrain chunks against the real view frustum, so the 60 fps target should now be reachable on a mid-range phone, but it is still not measured here.
+* The animated driver (hands on the wheel, feet on the pedals) is **not** in 2.1: it needs a rigged humanoid character plus a skeleton animation pass, and no CC0 photoreal rigged driver could be sourced inside this build (Sketchfab downloads are authenticated and cannot be automated from here). Cockpit view shows the real modelled interior of each car today; the driver body is the next item. `android:largeHeap` is enabled because the GLB cars are loaded through a hand-written parser.
 * Engine sound is *real recordings resampled*, not a per-cylinder simulation: pitch follows RPM continuously and the load layer cross-fades with throttle, but it is not acoustically identical to each car model.
 * Terrain triangles: the source DEM is ≈3.3 m/px; the near mesh uses 2.1 m nodes, so part of the extra density is interpolation smoothness, while the visual detail comes from the CC0 normal maps.
 * Road corridor grading is synthetic (real roads use switchbacks and viaducts); the *ground* is real, the *alignment* is a game design.
@@ -158,6 +178,18 @@ Code: **MIT** (see `LICENSE`). 3D models: **CC BY 4.0** by [vinish.dev](https://
 
 لعبة سباق أندرويد أصلية مكتوبة بالكامل من الصفر: Java + OpenGL ES 3.0، بدون محرك ألعاب وبدون WebView وبدون Gradle.
 فيزياء رباعي عجلات بمعدل 600 هرتز، ثلاثة مجسمات سيارات glTF واقعية (~110 آلاف مثلث لكل واحدة)، خمسة منافسين ذكاء اصطناعي، وثلاثة أنماط لعب، وواجهة عربية كاملة.
+
+**الجديد في 2.1 (إصلاحات اختبار الهاتف):**
+
+* **التوجيه صار صحيحاً**: كان السحب لليسار يلفّ السيارة لليمين — صُحّحت الإشارة في معالج اللمس وفي رسم العجلة (الآن العجلة تدور عكس عقارب الساعة عند اللفّ لليسار).
+* **سلاسة**: الفيزياء من 600 إلى 300 هرتز مع خطوات فرعية 9000 هرتز للاعب و4200 للخصوم (انخفض زمن الخطوة 40%)، واستبعاد حقيقي لقطع التضاريس خارج مخروط الرؤية، وتحديث الواجهة 45 مرة/ثانية بدل 60.
+* **الظل والمظهر**: كان تحت كل سيارة مستطيل أسود معتم (ظل غير شفاف) — استُبدل بشيدر ظل ناعم حقيقي (قناع إشعاعي + إزاحة بحسب الشمس)، وأُعيدت إضاءة طلاء السيارات (لمعان وانعكاس سماء أقوى) فلم تعد تظهر سوداء.
+* **أزرار تحكم جديدة**: عجلة قيادة ثلاثية الأذرع تدور فعلاً، دواسات كبيرة بارزة، فرامل يد مستقلة، أهداف لمس ≥46dp، ومؤشر لكل إصبع.
+* **قائمة رئيسية جديدة كلياً**: تخطيط عمودي محسوب — لا تراكب ولا زر خارج الشاشة.
+* **«الستارة» بجانب الطريق**: كان تسوية الممر تتوقف عند 29 م بينما الدمج يمتد مئات الأمتار فتظهر حافة عمودية — أُعيد خبز التضاريس بتحويل مسافة دقيق فأصبح الانحدار متدرجاً بلا أي جدار.
+* **نسخ 2K حقيقية**: الأسفلت والعشب والصخر (ألبيدو + normal) بدقة 2048²، والعشب يُقرأ بثلاثة مقاييس لتفكيك التكرار.
+* **أشجار حقيقية**: صور صنوبر مصوّرة من Poly Haven (CC0) موزّعة على التضاريس الحقيقية (~3000 شجرة) بعيداً عن الأسفلت والمنحدرات الصخرية.
+* **كاميرا الكابينة**: أربع كاميرات (خارجية، كابينة، غطاء المحرك، سينمائية)، وموضع عين السائق مأخوذ من موضع عجلة القيادة في مجسم كل سيارة، مع **نظر حرّ** بالسحب في وسط الشاشة في كل الكاميرات.
 
 **الجديد في 2.0:**
 

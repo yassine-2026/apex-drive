@@ -166,60 +166,56 @@ def road_profile(near, px, pz, N, step):
 
 
 def bake(near, px, pz, profile, N, step, n, gstep):
-    """يبني خريطة الارتفاع النهائية: تضاريس حقيقية + ممر طريق مسوّى."""
+    """يبني خريطة الارتفاع النهائية: تضاريس حقيقية + ممر طريق مسوّى (cut & fill) بدون أي جدار.
+
+    الطريقة السابقة كانت تُعدّل العقد القريبة فقط (حتى 29 م) ثم تتوقف، فيبقى فرق ارتفاع
+    حقيقي بين الممر والتضاريس المحيطة → «ستارة» عمودية على جانب الطريق.
+    الآن نحسب مسافة وحقل ارتفاع الطريق على كل الشبكة (تحويل مسافة دقيق) ثم ندمج
+    بانحدار متدرّج يحترم الطبيعة: القطع/الردم يمتد أفقياً بمقدار يتناسب مع فرق الارتفاع.
+    """
+    from scipy.ndimage import distance_transform_edt
+
     nz, nx = near.shape
     half = (n - 1) * gstep / 2.0
-    # فهرس مكاني لنقاط المحور
-    cell = 16.0
-    buckets = {}
-    for i in range(N):
-        bx = int((px[i] + half) // cell)
-        bz = int((pz[i] + half) // cell)
-        buckets.setdefault((bx, bz), []).append(i)
-    out = near.copy()
-    HALF = 8.0
-    CURB = 1.4
-    FLAT = HALF + CURB          # 9.4 م
-    FALL = 26.0
-    rmax = int(math.ceil((FALL + 2) / cell))
-    xs = np.linspace(-half, half, n)
-    road_hits = 0
-    for j in range(n):
-        z = xs[j]
-        bz = int((z + half) // cell)
-        for i in range(n):
-            x = xs[i]
-            bx = int((x + half) // cell)
-            best = 1e18
-            bi = -1
-            for oz in range(-rmax, rmax + 1):
-                for ox in range(-rmax, rmax + 1):
-                    lst = buckets.get((bx + ox, bz + oz))
-                    if not lst:
-                        continue
-                    for k in lst:
-                        dx = px[k] - x
-                        dz = pz[k] - z
-                        d2 = dx * dx + dz * dz
-                        if d2 < best:
-                            best = d2
-                            bi = k
-            if bi < 0 or best > (FALL + 3) ** 2:
-                continue
-            d = math.sqrt(best)
-            if d <= FLAT:
-                out[j, i] = profile[bi] - 0.25   # ‏خفض الممر قليلاً تحت سطح الأسفلت (يمنع z-fighting)
-            else:
-                diff = abs(near[j, i] - profile[bi])
-                fall = max(FALL, min(420.0, diff * 4.2))
-                t = (d - FLAT) / (fall - FLAT)
-                if t > 1.0:
-                    continue
-                t = t * t * (3 - 2 * t)
-                shoulder = profile[bi] - 0.10 * (d - FLAT)
-                out[j, i] = shoulder * (1 - t) + near[j, i] * t
-            road_hits += 1
-    print("   عُدّلت %d عقدة حول الممر" % road_hits)
+    # 1) رسم محور الطريق على شبكة المخرجات مع ارتفاعه
+    mask = np.zeros((n, n), dtype=bool)
+    hroad = np.zeros((n, n), dtype=np.float64)
+    ii = np.clip(np.round((px + half) / gstep).astype(int), 0, n - 1)
+    jj = np.clip(np.round((pz + half) / gstep).astype(int), 0, n - 1)
+    mask[jj, ii] = True
+    # لا تُفقد أي عقدة (نقطتان في نفس الخلية → نحتفظ بمتوسط الارتفاع)
+    acc = np.zeros((n, n)); cnt = np.zeros((n, n))
+    np.add.at(acc, (jj, ii), profile)
+    np.add.at(cnt, (jj, ii), 1.0)
+    hroad = np.where(cnt > 0, acc / np.maximum(cnt, 1.0), 0.0)
+
+    # 2) مسافة أفقية حقيقية لكل عقدة + ارتفاع الطريق الأقرب
+    d, idx = distance_transform_edt(~mask, return_indices=True)
+    d = d * gstep
+    hr = hroad[idx[0], idx[1]]
+
+    # 3) دمج متدرّج: عرض الانتقال ينمو مع فرق الارتفاع (انحدار ≈ 30%)
+    FLAT = 9.4
+    diff = near - hr
+    fall = np.clip(26.0 + np.abs(diff) * 3.2, 26.0, 260.0)
+    t = np.clip((d - FLAT) / np.maximum(fall - FLAT, 1.0), 0.0, 1.0)
+    t = t * t * (3.0 - 2.0 * t)
+    # كتف الطريق: أخفض 25 سم تحت الأسفلت ثم خندق خفيف (تصريف) ثم يبدأ الصعود
+    shoulder = hr - 0.25 - np.minimum(0.16 * (d - FLAT), 1.4)
+    out = shoulder * (1.0 - t) + near * t
+    out = np.where(d <= FLAT, hr - 0.25, out)
+    # 4) تنعيم موضعي خفيف لمنع أي نتوء حاد على حواف الممر
+    flat = 1.0 - t
+    k = np.array([[1.0, 2.0, 1.0], [2.0, 4.0, 2.0], [1.0, 2.0, 1.0]])
+    k /= k.sum()
+    from scipy.ndimage import convolve
+    sm = convolve(out, k, mode="nearest")
+    w = np.clip((flat - 0.35) / 0.65, 0.0, 1.0) * 0.8
+    out = out * (1.0 - w) + sm * w
+    out = np.where(d <= FLAT, hr - 0.25, out)
+    print("   الممر: أقصى انحدار جانبي %.0f%%  عرض الانتقال الأقصى %.0f م"
+          % (100 * float(np.max(np.abs(diff) / np.maximum(fall, 1.0))), float(fall.max())))
+    print("   عُدّلت %d عقدة حول الممر" % int((d <= fall).sum()))
     return out
 
 
@@ -355,14 +351,14 @@ def download_textures():
     os.makedirs(tex, exist_ok=True)
     jobs = [
         # (asset, kind, size, ملف الخروج, عرض)
-        ("asphalt_04", "Diffuse", "4k", "road_albedo.jpg", 1024),
-        ("asphalt_04", "nor_gl", "4k", "road_normal.jpg", 1024),
-        ("asphalt_04", "Rough", "4k", "road_rough.jpg", 512),
-        ("aerial_grass_rock", "Diffuse", "2k", "ground_albedo.jpg", 1024),
-        ("aerial_grass_rock", "nor_gl", "2k", "ground_normal.jpg", 1024),
-        ("aerial_grass_rock", "Rough", "2k", "ground_rough.jpg", 512),
-        ("rocky_terrain_02", "Diffuse", "2k", "rock_albedo.jpg", 1024),
-        ("rocky_terrain_02", "nor_gl", "2k", "rock_normal.jpg", 1024),
+        ("asphalt_04", "Diffuse", "4k", "road_albedo.jpg", 2048),
+        ("asphalt_04", "nor_gl", "4k", "road_normal.jpg", 2048),
+        ("asphalt_04", "Rough", "4k", "road_rough.jpg", 1024),
+        ("aerial_grass_rock", "Diffuse", "4k", "ground_albedo.jpg", 2048),
+        ("aerial_grass_rock", "nor_gl", "4k", "ground_normal.jpg", 2048),
+        ("aerial_grass_rock", "Rough", "4k", "ground_rough.jpg", 1024),
+        ("rocky_terrain_02", "Diffuse", "4k", "rock_albedo.jpg", 2048),
+        ("rocky_terrain_02", "nor_gl", "4k", "rock_normal.jpg", 2048),
     ]
     for asset, kind, size, out_name, w in jobs:
         info = polyhaven(asset, kind, size)

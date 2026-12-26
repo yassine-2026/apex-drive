@@ -86,9 +86,16 @@ public class MainActivity extends Activity implements Choreographer.FrameCallbac
         super.onDestroy();
     }
 
+    // الواجهة (Canvas) تُحدَّث 45 مرة/ثانية بدل 60 — يحرّر وقت المعالج لرسم المشهد
+    static final long HUD_PERIOD_NS = 1_000_000_000L / 45L;
+    long hudLastNs = 0;
+
     @Override public void doFrame(long ns) {
         if (paused) return;
-        hud.invalidate();
+        if (ns - hudLastNs >= HUD_PERIOD_NS) {
+            hudLastNs = ns;
+            hud.invalidate();
+        }
         Choreographer.getInstance().postFrameCallback(this);
     }
 }
