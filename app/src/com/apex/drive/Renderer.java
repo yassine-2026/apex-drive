@@ -212,6 +212,9 @@ public class Renderer implements GLSurfaceView.Renderer {
     private final float[] proj = new float[16], view = new float[16], model = new float[16], tmp = new float[16];
     private final float[] invVP = new float[16];
     private int wpx = 1080, hpx = 1920;
+    int surfW = 1080, surfH = 1920;                 // مقاس السطح الحقيقي
+    float renderScale = 1f;                          // مقياس التصيير الداخلي
+    static final int MAX_PIXELS = 1_800_000;         // سقف بكسلات المخازن الوسيطة
 
     // ===== 3.0: شمس غروب منخفضة (10°) فوق البحر + ضباب جوي دافئ =====
     static final float[] SUN = {0.9936f, 0.1736f, -0.1051f};     // سمت 96°، ارتفاع 10°
@@ -2609,7 +2612,9 @@ public class Renderer implements GLSurfaceView.Renderer {
             "void main() { oc = vec4(texture(uTex, vUV).rgb, 1.0); }\n";
 
     static final String FS_EMPTY = "#version 300 es\n" +
-            "void main() { }\n";
+            "precision mediump float;\n" +
+            "out vec4 oc;\n" +
+            "void main() { oc = vec4(1.0); }\n";
 
     static final String FS_BLUR = "#version 300 es\n" +
             "in vec2 vUV;\n" +
@@ -2856,39 +2861,57 @@ public class Renderer implements GLSurfaceView.Renderer {
                 + "\n==VS_MAIN==\n" + VS_MAIN + "\n==FS_MAIN==\n" + FS_MAIN + "\n";
     }
 
+    /** آخر الأخطاء المُجمَّعة من الشيدرات/الملفات (تُعرض على الشاشة إذا فشل شيء). */
+    static final StringBuilder ERR = new StringBuilder();
+    static volatile String fatalMsg = null;
+
+    static void note(String what, String log) {
+        if (ERR.length() < 4000) ERR.append(what).append(": ").append(log).append('\n');
+        android.util.Log.e("APEX-DRIVE", what + " -> " + log);
+    }
+
     static int compileDepth(String vs) {
         int v = GLES30.glCreateShader(GLES30.GL_VERTEX_SHADER);
         GLES30.glShaderSource(v, vs); GLES30.glCompileShader(v);
         int[] ok = new int[1];
         GLES30.glGetShaderiv(v, GLES30.GL_COMPILE_STATUS, ok, 0);
-        if (ok[0] == 0) throw new RuntimeException("vsc: " + GLES30.glGetShaderInfoLog(v));
+        if (ok[0] == 0) { note("vsc", GLES30.glGetShaderInfoLog(v)); return 0; }
         int p = GLES30.glCreateProgram();
         GLES30.glAttachShader(p, v);
         GLES30.glLinkProgram(p);
         GLES30.glGetProgramiv(p, GLES30.GL_LINK_STATUS, ok, 0);
-        if (ok[0] == 0) throw new RuntimeException("link: " + GLES30.glGetProgramInfoLog(p));
         GLES30.glDeleteShader(v);
+        if (ok[0] == 0) { note("link", GLES30.glGetProgramInfoLog(p)); return 0; }
         return p;
     }
 
     static int compile(String vs, String fs) {
         int v = GLES30.glCreateShader(GLES30.GL_VERTEX_SHADER);
         GLES30.glShaderSource(v, vs); GLES30.glCompileShader(v);
+        int[] ok = new int[1];
+        GLES30.glGetShaderiv(v, GLES30.GL_COMPILE_STATUS, ok, 0);
+        if (ok[0] == 0) { note("vsc", GLES30.glGetShaderInfoLog(v)); return 0; }
         int f = GLES30.glCreateShader(GLES30.GL_FRAGMENT_SHADER);
         GLES30.glShaderSource(f, fs); GLES30.glCompileShader(f);
+        GLES30.glGetShaderiv(f, GLES30.GL_COMPILE_STATUS, ok, 0);
+        if (ok[0] == 0) { note("fsc", GLES30.glGetShaderInfoLog(f)); return 0; }
         int p = GLES30.glCreateProgram();
         GLES30.glAttachShader(p, v); GLES30.glAttachShader(p, f);
         GLES30.glLinkProgram(p);
-        int[] ok = new int[1];
         GLES30.glGetProgramiv(p, GLES30.GL_LINK_STATUS, ok, 0);
-        if (ok[0] == 0) throw new RuntimeException("link: " + GLES30.glGetProgramInfoLog(p));
         GLES30.glDeleteShader(v); GLES30.glDeleteShader(f);
+        if (ok[0] == 0) { note("link", GLES30.glGetProgramInfoLog(p)); return 0; }
         return p;
     }
 
     /* ================= دورة الحياة ================= */
     @Override public void onSurfaceCreated(GL10 gl, EGLConfig cfg) {
         if (HEADLESS) return;
+        try { initGL(); } catch (Throwable t) { fatal("init", t); }
+    }
+
+    /** كل تحضير OpenGL: البرامج والمخازن والأصول. */
+    void initGL() {
         GLES30.glClearColor(FOG[0], FOG[1], FOG[2], 1f);
         GLES30.glEnable(GLES30.GL_DEPTH_TEST);
         GLES30.glDisable(GLES30.GL_CULL_FACE);
@@ -3023,7 +3046,12 @@ public class Renderer implements GLSurfaceView.Renderer {
         buildShoreTex();
         buildRain();
         buildBirds();
-        createFBOs(wpx, hpx);
+        try {
+            createFBOs(wpx, hpx);
+        } catch (Throwable t) {
+            note("createFBOs", String.valueOf(t));
+            hdrFbo = 0;
+        }
     }
 
     /** مربّع بحر ضخم عند y=0 (يغطيه التضاريس داخل البر) + أمواج في الشيدر. */
@@ -3133,9 +3161,10 @@ public class Renderer implements GLSurfaceView.Renderer {
         }
         if (!ok) { GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0); hdrFbo = 0; }
 
-        // --- MSAA 4× (يُختبر فعلياً؛ يُلغى تلقائياً عند أي فشل)
+        // --- MSAA 4× (يُختبر فعلياً؛ يُلغى تلقائياً عند أي فشل أو عند التصيير المصغّر)
         msaaOn = false;
-        if (hdrFbo != 0) {
+        boolean wantMsaa = renderScale > 0.985f && (long) w * h <= 1_600_000L;
+        if (hdrFbo != 0 && wantMsaa) {
             int[] rb = new int[3], fb = new int[1];
             GLES30.glGenRenderbuffers(3, rb, 0);
             GLES30.glGenFramebuffers(1, fb, 0);
@@ -3235,6 +3264,13 @@ public class Renderer implements GLSurfaceView.Renderer {
         taaReset = true;
         if (lutTex == 0) buildLUT();
         if (cubeTex == 0) buildIBL();
+        // إن فشل أي برنامج أساسي في المعالجة اللاحقة: نرسم المشهد مباشرة إلى الشاشة
+        if (hdrFbo != 0 && (progFinal == 0 || progCombine == 0 || progBlur == 0
+                || progBright == 0 || progCopy == 0 || progMain == 0)) {
+            note("fallback", "المعالجة اللاحقة غير متاحة — رسم مباشر");
+            releaseFBOs();
+            hdrFbo = 0;
+        }
         qualityHigh = ssrFbo != 0 && taaFbo != 0 && progSsr != 0 && progTaa != 0 && hdrFbo != 0;
         modelStatus += ("HDR" + (msaaOn ? "+MSAA4" : "") + " · CSM3 · IBL · SSAO"
                 + (qualityHigh ? " · SSR · TAA" : "") + " · ");
@@ -3546,16 +3582,47 @@ public class Renderer implements GLSurfaceView.Renderer {
     }
 
     @Override public void onSurfaceChanged(GL10 gl, int w, int h) {
-        wpx = w; hpx = h;
+        surfW = w; surfH = h;
         GLES30.glViewport(0, 0, w, h);
-        createFBOs(w, h);
+        float sc = 1f;
+        long px = (long) w * (long) h;
+        if (px > MAX_PIXELS) sc = (float) Math.sqrt((double) MAX_PIXELS / (double) px);
+        renderScale = Math.max(0.55f, Math.min(1f, sc));
+        int rw = Math.max(360, (int) (w * renderScale));
+        int rh = Math.max(360, (int) (h * renderScale));
+        try {
+            createFBOs(rw, rh);
+        } catch (Throwable t) {
+            fatal("fbo", t);
+        }
         float aspect = (float) w / Math.max(1, h);
         Matrix.perspectiveM(proj, 0, 62f, aspect, 0.25f, 4200f);
     }
 
     @Override public void onDrawFrame(GL10 gl) {
-        game.update();
-        draw(game.cam, game.camTarget, game.fov);
+        if (fatalMsg != null) {
+            GLES30.glClearColor(0.06f, 0.07f, 0.09f, 1f);
+            GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT | GLES30.GL_DEPTH_BUFFER_BIT);
+            return;
+        }
+        try {
+            game.update();
+            draw(game.cam, game.camTarget, game.fov);
+        } catch (Throwable t) {
+            fatal("frame", t);
+        }
+    }
+
+    /** يسجّل خطأً قاتلاً ويوقف الرسم بدل إسقاط التطبيق. */
+    static void fatal(String where, Throwable t) {
+        StringBuilder b = new StringBuilder();
+        b.append(where).append(": ").append(t.getClass().getSimpleName());
+        if (t.getMessage() != null) b.append(" — ").append(t.getMessage());
+        StackTraceElement[] st = t.getStackTrace();
+        for (int i = 0; i < Math.min(4, st.length); i++) b.append("\n  at ").append(st[i].toString());
+        if (ERR.length() > 0) b.append("\n--- سجل الشيدرات ---\n").append(ERR);
+        fatalMsg = b.toString();
+        android.util.Log.e("APEX-DRIVE", fatalMsg);
     }
 
     /* ================= بناء العالم ================= */
@@ -3860,6 +3927,7 @@ public class Renderer implements GLSurfaceView.Renderer {
 
     /** المُنسّق: جو → ظلال → مشهد → حل MSAA → ما بعد المعالجة. */
     void draw(float[] cam, float[] target, float fov) {
+        frameNo++;
         timeSec += game != null ? (float) Math.min(game.lastDt, 0.05f) : 0.016f;
         if (game != null) speedBlur = game.speedBlur;
         updateAtmosphere();
@@ -4038,15 +4106,16 @@ public class Renderer implements GLSurfaceView.Renderer {
         use(progBlur);
         GLES30.glUniform1i(uni("uTex"), 0);
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
-        for (int i = 0; i < 2; i++) {
-            bindTarget(ssaoFbo2, ssaoTex2, hw, hh);
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ssaoTex);
-            GLES30.glUniform2f(uni("uDir"), (i == 0 ? 1f : 0f) / hw * 1.6f, (i == 0 ? 0f : 1f) / hh * 1.6f);
-            quad();
-            // تبديل
-            int t = ssaoTex; ssaoTex = ssaoTex2; ssaoTex2 = t;
-            int f = ssaoFbo; ssaoFbo = ssaoFbo2; ssaoFbo2 = f;
-        }
+        // أفقي: ssaoTex → ssaoTex2
+        bindTarget(ssaoFbo2, ssaoTex2, hw, hh);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ssaoTex);
+        GLES30.glUniform2f(uni("uDir"), 1.6f / hw, 0f);
+        quad();
+        // عمودي: ssaoTex2 → ssaoTex (النتيجة النهائية تبقى في ssaoTex)
+        bindTarget(ssaoFbo, ssaoTex, hw, hh);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ssaoTex2);
+        GLES30.glUniform2f(uni("uDir"), 0f, 1.6f / hh);
+        quad();
 
         // ---- 2) SSR (انعكاسات شاشة) نصف الدقة
         if (qualityHigh) {
@@ -4180,14 +4249,16 @@ public class Renderer implements GLSurfaceView.Renderer {
         quad();
         use(progBlur);
         GLES30.glUniform1i(uni("uTex"), 0);
-        for (int i = 0; i < 2; i++) {
-            bindTarget(bloomFboB, bloomTexB, qw, qh);
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, bloomTexA);
-            GLES30.glUniform2f(uni("uDir"), (i == 0 ? 1f : 0f) / qw * 1.4f, (i == 0 ? 0f : 1f) / qh * 1.4f);
-            quad();
-            int t = bloomTexA; bloomTexA = bloomTexB; bloomTexB = t;
-            int f = bloomFboA; bloomFboA = bloomFboB; bloomFboB = f;
-        }
+        // أفقي: bloomTexA → bloomTexB
+        bindTarget(bloomFboB, bloomTexB, qw, qh);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, bloomTexA);
+        GLES30.glUniform2f(uni("uDir"), 1.4f / qw, 0f);
+        quad();
+        // عمودي: bloomTexB → bloomTexA (النتيجة النهائية في bloomTexA)
+        bindTarget(bloomFboA, bloomTexA, qw, qh);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, bloomTexB);
+        GLES30.glUniform2f(uni("uDir"), 0f, 1.4f / qh);
+        quad();
 
         // ---- 8) التركيب النهائي (ACES + LUT + CA + DOF + فينييت + حبيبات)
         bindTarget(finalFbo, finalTex, w, h);
@@ -4221,9 +4292,9 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glUniform4f(uni("uParams3"), focusDist, 26f, 0.55f, 0f);
         quad();
 
-        // ---- 9) FXAA → شاشة
+        // ---- 9) FXAA → شاشة (تُمدَّد إلى مقاس السطح الحقيقي)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
-        GLES30.glViewport(0, 0, w, h);
+        GLES30.glViewport(0, 0, surfW, surfH);
         if (progFxaa != 0 && !msaaOn) {
             use(progFxaa);
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0);

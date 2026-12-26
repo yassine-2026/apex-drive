@@ -6,10 +6,12 @@ import android.os.Build;
 import android.os.Bundle;
 import android.view.Choreographer;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.TextView;
 
 public class MainActivity extends Activity implements Choreographer.FrameCallback {
 
@@ -92,10 +94,34 @@ public class MainActivity extends Activity implements Choreographer.FrameCallbac
 
     @Override public void doFrame(long ns) {
         if (paused) return;
+        showErrorIfAny();
         if (ns - hudLastNs >= HUD_PERIOD_NS) {
             hudLastNs = ns;
             hud.invalidate();
         }
         Choreographer.getInstance().postFrameCallback(this);
+    }
+
+    /** إن حدث خطأ في المحرك نعرضه على الشاشة (قابل للتحديد) ونحفظه في ملف بدل الإسقاط الصامت. */
+    TextView errView = null;
+    void showErrorIfAny() {
+        String msg = Renderer.fatalMsg;
+        if (msg == null || errView != null) return;
+        errView = new TextView(this);
+        errView.setText("خطأ في محرك الرسم:\n\n" + msg);
+        errView.setTextColor(0xFFFFDDDD);
+        errView.setBackgroundColor(0xE6000000);
+        errView.setTextSize(11f);
+        errView.setPadding(28, 90, 28, 28);
+        errView.setTextIsSelectable(true);
+        ViewGroup root = (ViewGroup) gl.getParent();
+        if (root != null) root.addView(errView, new FrameLayout.LayoutParams(-1, -1));
+        try {
+            java.io.File f = new java.io.File(getFilesDir(), "crash.txt");
+            java.io.FileWriter w = new java.io.FileWriter(f, false);
+            w.write(msg);
+            w.close();
+            android.util.Log.e("APEX-DRIVE", "crash.txt -> " + f.getAbsolutePath());
+        } catch (Throwable ignored) { }
     }
 }
