@@ -30,6 +30,11 @@ public final class Terrain {
     public float yOffset;         // ‏إزاحة رأسية
     public float drawDistance = 2000f;
     public float[] cyMin, cyMax;  // ‏حدود ارتفاع كل قطعة (للاستبعاد المخروطي)
+    /** نصف ضلع المربع الذي تغطيه التضاريس القريبة: لا نرسم قطع البعيدة داخله (كانت تتقاطع معها). */
+    public float innerHalf = 0f;
+    /** إزاحة تمتد بها الحلقة الخارجية لتبلغ ما بعد مستوى القطع البعيد (تمنع فجوة سماء تحت الأفق). */
+    public float skirtExt = 0f;
+    public Terrain stitchFrom;   // تضاريس أدقّ نأخذ منها الارتفاعات في منطقة التداخل
 
     public int[] vao, vbo, ibo, count;
     public int nchunks;
@@ -112,6 +117,21 @@ public final class Terrain {
                         float px = minX + gx * step;
                         float pz = minZ + gz * step;
                         float py = h[gi] + yOffset;
+                        // ---- خياطة: داخل تغطية التضاريس الأدقّ نأخذ ارتفاعها بالضبط
+                        //      (كان الفرق يصل 44 م ⇒ تبادل عمق ونقاط متناثرة على الأفق)
+                        if (stitchFrom != null) {
+                            float hh = stitchFrom.heightAt(px, pz);
+                            // ننزل قليلاً تحت السطح الأدقّ حتى لا يتقاطعا في نفس المستوى
+                            // (سطحان متطابقان = تبادل عمق منقّط). 30 سم على بعد ~950 م غير مرئي.
+                            if (!Float.isNaN(hh)) py = hh - 0.30f;
+                        }
+                        // ---- تنّورة: الحلقة الخارجية تُمطّ خارجاً بنفس ارتفاعها
+                        if (skirtExt > 0f) {
+                            if (gx == n - 1) px += skirtExt;
+                            else if (gx == 0) px -= skirtExt;
+                            if (gz == n - 1) pz += skirtExt;
+                            else if (gz == 0) pz -= skirtExt;
+                        }
                         // ‏العمودي من الفروق المركزية
                         int gxm = Math.max(0, gx - 1), gxp = Math.min(n - 1, gx + 1);
                         int gzm = Math.max(0, gz - 1), gzp = Math.min(n - 1, gz + 1);
@@ -248,6 +268,12 @@ public final class Terrain {
                 float dx = ccx - camX, dz = ccz - camZ;
                 float d = (float) Math.sqrt(dx * dx + dz * dz);
                 if (d > dd) continue;
+                // لا نرسم ما تغطيه التضاريس الأدقّ (كان تراكباً بنسبة 12.7% بفرق يصل 44 م)
+                if (innerHalf > 0f) {
+                    float x0 = minX + cx * ext, z0 = minZ + cz * ext;
+                    if (x0 >= -innerHalf && x0 + ext <= innerHalf
+                            && z0 >= -innerHalf && z0 + ext <= innerHalf) continue;
+                }
                 if (frustum != null) {
                     float x0 = minX + cx * ext, z0 = minZ + cz * ext;
                     float hi = (cyMax != null ? cyMax[ci] : 3000f);

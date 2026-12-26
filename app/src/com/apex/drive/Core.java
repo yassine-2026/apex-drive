@@ -45,6 +45,10 @@ final class Core {
         float[] K;               // انحناء (1/م، بإشارة)
         float[] SLOPE;           // ميل طولي (راديان)
         final float half = 8.0f, curb = 1.4f, wall = 11.0f;
+        /** ارتفاع سطح الإسفلت المرئي فوق منحنى الحلبة PY — مرجع واحد للرسم والفيزياء. */
+        static final float ROAD_LIFT = 0.06f;
+        /** ارتفاع سطح الطريق الفعلي عند موضع طولي (م). كل تماس العجلات يُقاس منه. */
+        float surfaceY(float sPos) { return PY[idx(sPos)] + ROAD_LIFT; }
 
         Track() {
             final int RAW = 2400;
@@ -135,7 +139,7 @@ final class Core {
             return i;
         }
 
-        float yAt(float s) { return PY[idx(s)]; }
+        float yAt(float s) { return PY[idx(s)] + ROAD_LIFT; }
 
         /** يستبدل المنحدر الإجرائي بملف ارتفاع طريق حقيقي (من DEM حقيقي) ويعيد حساب الميل. */
         void applyProfile(float[] prof, float pstep) {
@@ -208,6 +212,24 @@ final class Core {
         float[] color, accent;
         /** موضع عين السائق داخل السيارة (إحداثيات محلية: +x يسار، +z أمام، y من الأرض). */
         float[] eye = {0.36f, 1.16f, -0.28f};
+        /**
+         * مواضع عقد العجلات داخل المجسم (مقيسة من ملفات GLB نفسها — انظر tools/wheel_check.py).
+         * ترتيب: 0=FL 1=FR 2=RL 3=RR. y = نصف قطر الإطار ⇒ الأسفل عند 0 بالضبط.
+         */
+        float[][] wheelNode;
+
+        /** مواضع عقد العجلات لكل مجسم — تُطابق GLB حرفياً ويتحقق منها tools/wheel_check.py. */
+        static float[][] nodesFor(String id) {
+            if ("super".equals(id)) return new float[][]{
+                    {0.830f, 0.330f, 1.300f}, {-0.830f, 0.330f, 1.300f},
+                    {0.825f, 0.355f, -1.340f}, {-0.825f, 0.355f, -1.340f}};
+            if ("coupe".equals(id)) return new float[][]{
+                    {0.772f, 0.335f, 1.240f}, {-0.772f, 0.335f, 1.240f},
+                    {0.785f, 0.350f, -1.220f}, {-0.785f, 0.350f, -1.220f}};
+            return new float[][]{
+                    {0.775f, 0.325f, 1.320f}, {-0.775f, 0.325f, 1.320f},
+                    {0.775f, 0.325f, -1.280f}, {-0.775f, 0.325f, -1.280f}};
+        }
 
         Spec(String id, String name, String desc, float mass, float wb, float cgH, float tw,
              float torqueMax, float peakRpm, float redline, float idle,
@@ -226,6 +248,7 @@ final class Core {
             this.muF = muF; this.muR = muR; this.wheelR = wheelR;
             this.steerMax = rad(steerDeg); this.rollFront = rollFront; this.engineInertia = engInertia;
             this.color = color; this.accent = accent;
+            this.wheelNode = nodesFor(id);
         }
 
         static final Spec[] CARS = {
@@ -306,6 +329,14 @@ final class Core {
         float damageTotal = 0f;                     // 0..1 مؤشر عام للواجهة
         boolean finished; float finishTime, bestLapT, lastLapT, lastCross;
         float lapClock;      // زمن اللفّة الحالية (يُصفَّر عند العبور)
+        // ===== 3.3: تعليق مرئي + حركة رأسية حقيقية =====
+        final float[] wheelComp = new float[4];   // انضغاط التعليق (م) لكل عجلة، موجب = انضغاط
+        float vy;                                  // سرعة رأسية (م/ث)
+        float airTime;                             // زمن الطيران (ث)
+        float landImpact;                          // شدة آخر هبوط 0..1
+        float rideHeight = 1f;
+        float bodyRollVis, bodyPitchVis;   // ميلان/ميل الهيكل المستخدم في الرسم (للتعليق البصري)
+        float maxImpactVn;                 // أقصى سرعة اقتراب في تصادم (م/ث) — للتشخيص والاختبار
         boolean isPlayer; String name;
         int lapLast;                 // آخر لفة معروفة (للواجهة)
         float wheelSpinVis[] = new float[4];
@@ -333,6 +364,8 @@ final class Core {
             impact = 0; scrape = 0; driftScore = 0; driftActive = 0;
             for (int i = 0; i < 4; i++) { omega[i] = 0; spin[i] = 0; slipRatio[i] = 0; slipAngleW[i] = 0; alphaRelax[i] = 0; }
             absOn = tcsOn = espOn = false;
+            java.util.Arrays.fill(wheelComp, 0f);
+            vy = 0f; airTime = 0f; landImpact = 0f; rideHeight = 1f; maxImpactVn = 0f;
             dentN = 0; engineHealth = 1f; bodyHealth = 1f; glassCrack = 0f;
             lapClock = 0f; lastLapT = 0f; bestLapT = 0f;
             java.util.Arrays.fill(lightBroken, false);
@@ -453,8 +486,9 @@ final class Core {
             // التلف يُضعف التماسك (عجلة متضررة = تماسك أقل)
             float whF = (wheelHealth[0] + wheelHealth[1]) * 0.5f;
             float whR = (wheelHealth[2] + wheelHealth[3]) * 0.5f;
-            float muF = sp.muF * surf * (0.55f + 0.45f * whF);
-            float muR = sp.muR * surf * (0.55f + 0.45f * whR);
+            float airK = airTime > 0.02f ? 0.06f : 1f;   // لا تماسك في الهواء
+            float muF = sp.muF * surf * (0.55f + 0.45f * whF) * airK;
+            float muR = sp.muR * surf * (0.55f + 0.45f * whR) * airK;
 
             // ---- TCS: قطع عزم عند فرط دوران العجلات المدفوعة
             float driveIn = inReverse ? brake : throttle;
@@ -662,8 +696,62 @@ final class Core {
                 if (onLap != null) onLap.run(this);
             }
             if (lapDist < 0) lapDist = 0;
-            y = track.yAt(s);
 
+            // ================= 3.3: الحركة الرأسية والتعليق =================
+            // قبل 3.3 كان y يُساوى سطح المسار كل خطوة ⇒ لا طيران ولا هبوط ولا تعليق.
+            float surfY = track.yAt(s);
+            float slopeV = (float) Math.tan(track.slopeAt(s)) * u;   // سرعة رأسية منحدرة على المنحدر
+            if (y <= surfY + 0.001f) {
+                // ---- على الأرض (أو صعدنا منحدراً): السطح يحمل السيارة
+                float impactV = Math.max(0f, -vy);
+                if (airTime > 0.02f && impactV > 1.0f) {
+                    landImpact = clamp(impactV / 9f, 0f, 1f);
+                    for (int wi = 0; wi < 4; wi++)
+                        wheelComp[wi] = Math.min(0.10f, 0.015f + landImpact * 0.085f);
+                    if (landImpact > 0.30f) applyImpact(landImpact * 5f, 0f, 0f, false);
+                }
+                y = surfY;
+                vy = Math.max(0f, slopeV);
+                airTime = 0f;
+            } else {
+                float gap = y - surfY;
+                if (gap < 0.03f && vy <= 0.35f) {
+                    // فوق السطح بمسافة صغيرة ⇒ نتبع السطح، لكن الهبوط السريع صدمة حقيقية
+                    if (vy < -1.0f) {
+                        landImpact = clamp(-vy / 9f, 0f, 1f);
+                        for (int wi = 0; wi < 4; wi++)
+                            wheelComp[wi] = Math.min(0.10f, 0.015f + landImpact * 0.085f);
+                        if (landImpact > 0.30f) applyImpact(landImpact * 5f, 0f, 0f, false);
+                    }
+                    y = surfY;
+                    vy = Math.max(0f, slopeV);
+                    airTime = 0f;
+                } else {
+                    // ---- في الهواء: جاذبية حقيقية فقط، ولا قوى إطارات
+                    vy -= G * dt;
+                    y += vy * dt;
+                    airTime += dt;
+                    if (y <= surfY) {
+                        float impactV = Math.max(0f, -vy);
+                        landImpact = clamp(impactV / 9f, 0f, 1f);
+                        for (int wi = 0; wi < 4; wi++)
+                            wheelComp[wi] = Math.min(0.10f, 0.015f + landImpact * 0.085f);
+                        y = surfY;
+                        vy = 0f;
+                        airTime = 0f;
+                        if (landImpact > 0.30f) applyImpact(landImpact * 5f, 0f, 0f, false);
+                    }
+                }
+            }
+            landImpact = Math.max(0f, landImpact - dt * 1.5f);
+            // انضغاط التعليق من الحمل الفعلي: حمل أكبر ⇒ انضغاط أكبر (موجب)
+            float staticLoad = m * G * 0.25f;
+            for (int wi = 0; wi < 4; wi++) {
+                float f = load[wi] / Math.max(200f, staticLoad);
+                float target = clamp((f - 1f) * 0.05f, -0.055f, 0.095f);
+                if (airTime > 0.02f) target = -0.055f;          // في الهواء: التعليق ممتد تماماً
+                wheelComp[wi] += (target - wheelComp[wi]) * (1f - (float) Math.exp(-dt / 0.05f));
+            }
             // حواجز
             float lim = track.wall - 0.95f;
             if (Math.abs(off) > lim) {
@@ -706,6 +794,7 @@ final class Core {
         void applyImpact(float vn, float nx, float nz, boolean wall) {
             float energy = vn * vn * 0.5f;                      // ~J/kg
             if (vn < 1.2f) return;
+            maxImpactVn = Math.max(maxImpactVn, vn);
             // نقطة الاصطدام بالنسبة للسيارة (أمام/خلف حسب إشارة السرعة الطولية)
             float sh = (float) Math.sin(h), ch = (float) Math.cos(h);
             float lx = (nx * sh + nz * ch) * 2.1f;              // طولي
@@ -720,7 +809,7 @@ final class Core {
             bodyHealth = Math.max(0f, bodyHealth - depth * 1.1f);
             engineHealth = Math.max(0.25f, engineHealth - depth * 0.55f);
             damageTotal = clamp(1f - bodyHealth, 0f, 1f);
-            if (energy > 55f) glassCrack = Math.min(1f, glassCrack + energy / 900f);
+            if (energy > 45f) glassCrack = Math.min(1f, glassCrack + energy / 900f);   // ≈34 كم/س
             // مصابيح: تنكسر عند ضربة قوية من الأمام/الخلف
             if (energy > 40f) {
                 if (lx > 0.6f) { lightBroken[0] = true; lightBroken[1] = true; }
@@ -747,6 +836,45 @@ final class Core {
                 dentD[best] = Math.min(0.26f, dentD[best] + depth * 0.7f);
                 dentR[best] = Math.min(1.6f, dentR[best] + rad * 0.3f);
             }
+        }
+
+        /**
+         * إزاحة العجلة رأسياً داخل مساحة الجسم لتثبيت نقطة تماسها على الطريق.
+         * تُستخدم في Renderer.drawGltfCar وفي اختبارات التماس — نفس الدالة تماماً.
+         * @param w رقم العجلة 0=FL 1=FR 2=RL 3=RR
+         * @param roll ميلان الجسم (راديان)، pitch ميله الطولي
+         */
+        /** ميلان الهيكل المرئي (roll) من التسارع الجانبي الفعلي — مصدر واحد للرسم والاختبار. */
+        float bodyRoll() { return clamp(-ay * 0.006f, -0.09f, 0.09f); }
+        /** ميل الهيكل الطولي (pitch) من التسارع الطولي الفعلي. */
+        float bodyPitch() { return clamp(ax * 0.005f, -0.07f, 0.07f); }
+
+        /** متوسط انضغاط التعليق: يخفض الهيكل فعلياً (غطس/قرفصاء) */
+        float avgComp() {
+            return (wheelComp[0] + wheelComp[1] + wheelComp[2] + wheelComp[3]) * 0.25f;
+        }
+
+        float wheelPlantDy(int w, float roll, float pitch) {
+            float[] p = spec.wheelNode[w];
+            return wheelPlantDyAt(p[0], p[1], p[2], w, roll, pitch);
+        }
+
+        /** نفس الحساب لكن بموضع العجلة الفعلي من المجسم (يضمن التطابق مع GLB). */
+        float wheelPlantDyAt(float px, float py, float pz, int w, float roll, float pitch) {
+            // تدوير حول محور z (roll) ثم x (pitch) — نفس ترتيب bodyMatrix
+            float cr = (float) Math.cos(roll), sr = (float) Math.sin(roll);
+            float cp = (float) Math.cos(pitch), spp = (float) Math.sin(pitch);
+            float y1 = px * sr + py * cr;
+            float z1 = pz;
+            float y2 = y1 * cp - z1 * spp;
+            // الهيكل نزل بمتوسط الانضغاط ⇒ نرفع كل عجلة ليبقى تماسها على السطح،
+            // مع اختلاف لكل زاوية حسب حملها (فرق الانضغاط).
+            return spec.wheelR - y2 + avgComp();
+        }
+
+        /** ارتفاع أسفل الإطار في العالم (يجب أن يساوي سطح الطريق عند التماس). */
+        float wheelBottomY(int w, float roll, float pitch) {
+            return y + wheelPlantDy(w, roll, pitch) + (spec.wheelNode[w][1] - spec.wheelR);
         }
 
         interface LapListener { void run(Car c); }

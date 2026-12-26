@@ -2,6 +2,7 @@ layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec2 aUV;
 layout(location = 2) in float aTint;
 uniform mat4 uProj, uView;
+uniform vec3 uCam;   // كان مستخدماً في vN بدون تعريف → فشل ترجمة برنامج النباتات بالكامل
 out vec2 vUV; out float vTint; out vec3 vW; out vec3 vN;
 void main() {
   vW = aPos; vUV = aUV; vTint = aTint;

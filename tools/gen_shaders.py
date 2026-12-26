@@ -10,6 +10,7 @@ SH = os.path.join(ROOT, 'tools', 'sh')
 TARGET = os.path.join(ROOT, 'app', 'src', 'com', 'apex', 'drive', 'Renderer.java')
 
 COMMON = open(os.path.join(SH, 'common.glsl'), encoding='utf-8').read()
+POST_COMMON = open(os.path.join(SH, 'post_common.glsl'), encoding='utf-8').read()
 
 # (اسم, ملف, هل يضيف الكتلة المشتركة, هل هو رأس)
 ORDER = [
@@ -37,19 +38,19 @@ ORDER = [
     ('VS_CUBE', 'vs_post.glsl', False, True),
     ('FS_CUBE', 'fs_cube.glsl', True, False),
     ('VS_POST', 'vs_post.glsl', False, True),
-    ('FS_LUM', 'fs_lum.glsl', False, False),
+    ('FS_LUM', 'fs_lum.glsl', 'post', False),
     ('FS_ADAPT', 'fs_adapt.glsl', True, False),
     ('FS_SSAO', 'fs_ssao.glsl', True, False),
     ('FS_SSR', 'fs_ssr.glsl', True, False),
-    ('FS_COMBINE', 'fs_combine.glsl', False, False),
+    ('FS_COMBINE', 'fs_combine.glsl', 'post', False),
     ('FS_TAA', 'fs_taa.glsl', True, False),
     ('FS_GOD', 'fs_god.glsl', True, False),
-    ('FS_BRIGHT', 'fs_bright.glsl', False, False),
-    ('FS_COPY', 'fs_copy.glsl', False, False),
-    ('FS_EMPTY', 'fs_empty.glsl', False, False),
-    ('FS_BLUR', 'fs_blur.glsl', False, False),
+    ('FS_BRIGHT', 'fs_bright.glsl', 'post', False),
+    ('FS_COPY', 'fs_copy.glsl', 'post', False),
+    ('FS_EMPTY', 'fs_empty.glsl', 'post', False),
+    ('FS_BLUR', 'fs_blur.glsl', 'post', False),
     ('FS_FINAL', 'fs_final.glsl', True, False),
-    ('FS_FXAA', 'fs_fxaa.glsl', False, False),
+    ('FS_FXAA', 'fs_fxaa.glsl', 'post', False),
 ]
 
 
@@ -73,10 +74,12 @@ blocks.append('    static final String GLSL_COMMON = "" +\n' +
 
 for name, fname, use_common, is_head in ORDER:
     src = open(os.path.join(SH, fname), encoding='utf-8', errors='replace').read()
-    text = ('GLSL_COMMON' if use_common else '') + '\n' + src if use_common else src
     # نحن ندمج النص فعلياً في جافا بدل الإشارة، حتى يبقى كل شيدر مستقلاً
-    if use_common:
+    if use_common is True:
         full = COMMON.rstrip('\n') + '\n' + src.strip('\n') + '\n'
+        blocks.append(jstr(name, full, version=True))
+    elif use_common == 'post':
+        full = POST_COMMON.rstrip('\n') + '\n' + src.strip('\n') + '\n'
         blocks.append(jstr(name, full, version=True))
     else:
         blocks.append(jstr(name, src, version=True))

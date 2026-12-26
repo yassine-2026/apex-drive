@@ -33,7 +33,7 @@ public class MainActivity extends Activity implements Choreographer.FrameCallbac
 
         gl = new GLSurfaceView(this);
         gl.setEGLContextClientVersion(3);
-        Renderer rend = new Renderer(game, game.track);
+        final Renderer rend = new Renderer(game, game.track);
         rend.assets = getAssets();
         game.renderer = rend;
         gl.setEGLConfigChooser(8, 8, 8, 8, 16, 0);
@@ -47,6 +47,14 @@ public class MainActivity extends Activity implements Choreographer.FrameCallbac
         root.addView(hud, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
         hideSystemUi();
+        // مراقب المقاس: يزوّد المُصيّر بمقاس العرض الحقيقي في كل إطار
+        gl.post(new Runnable() {
+            @Override public void run() {
+                rend.requestedW = gl.getWidth();
+                rend.requestedH = gl.getHeight();
+                gl.postDelayed(this, 250);
+            }
+        });
     }
 
     void hideSystemUi() {

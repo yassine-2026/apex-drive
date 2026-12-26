@@ -29,7 +29,10 @@ vec3 depthOfField(vec2 uv, float coc) {
   return sum / wsum;
 }
 void main() {
-  float expo = texture(uExposure, vec2(0.5)).r;
+  // حماية التعريض: قيمة صفر أو غير منتهية تعني انهيار سلسلة القياس (شاشة سوداء/محروقة)
+  float expoRaw = texture(uExposure, vec2(0.5)).r;
+  float expo = (expoRaw > 0.001 && expoRaw < 1000.0) ? expoRaw : 1.0;
+  expo = clamp(expo, 0.06, 14.0);
   float depth = texture(uDepth, vUV).r;
   // ‏CoC من عمق المشهد الحقيقي
   vec4 vp = uInvProj * vec4(vUV * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);

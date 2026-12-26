@@ -20,6 +20,72 @@ public class SimTest {
     static boolean finite(float v) { return !Float.isNaN(v) && !Float.isInfinite(v); }
 
     /** نفس قانون التوجيه المستخدم في ذكاء الخصوم (Core.AIDriver) ليبقى اللاعب على المسار. */
+    /**
+     * يعيد بناء سلسلة تحويل الرسم كما في Renderer.bodyMatrix + drawGltfCar
+     * ويحسب أدنى نقطة في الإطار في العالم. مستقلة عن دوال التماس في Core
+     * لالتقاط أي انحراف بين ما يُرسم وما يُحسب.
+     */
+    static float wheelBottomWorld(Core.Car c, int w) {
+        float[] body = new float[16], wheel = new float[16], full = new float[16], pt = new float[16];
+        M4.identity(body);
+        M4.translate(body, c.x, c.y - c.avgComp(), c.z);
+        M4.rotate(body, (float) Math.toDegrees(c.h), 0, 1, 0);
+        M4.rotate(body, (float) Math.toDegrees(c.bodyRoll()), 0, 0, 1);
+        M4.rotate(body, (float) Math.toDegrees(c.bodyPitch()), 1, 0, 0);
+        float[] p = c.spec.wheelNode[w];
+        float dy = c.wheelPlantDyAt(p[0], p[1], p[2], w, c.bodyRoll(), c.bodyPitch());
+        M4.identity(wheel);
+        M4.translate(wheel, p[0], p[1] + dy, p[2]);
+        M4.multiply(full, body, wheel);
+        M4.mulVec(pt, full, 0f, -c.spec.wheelR, 0f);
+        return pt[1];
+    }
+
+    /** مصفوفات عمودية (OpenGL) مطابقة لدلالات android.opengl.Matrix، مكتوبة هنا
+     *  لأن نسخة android.jar على JVM هي Stub. */
+    static final class M4 {
+        static void identity(float[] m) {
+            for (int i = 0; i < 16; i++) m[i] = 0f;
+            m[0] = m[5] = m[10] = m[15] = 1f;
+        }
+        static void translate(float[] m, float x, float y, float z) {
+            m[12] += m[0] * x + m[4] * y + m[8] * z;
+            m[13] += m[1] * x + m[5] * y + m[9] * z;
+            m[14] += m[2] * x + m[6] * y + m[10] * z;
+            m[15] += m[3] * x + m[7] * y + m[11] * z;
+        }
+        static void rotate(float[] m, float deg, float ax, float ay, float az) {
+            float r = (float) Math.toRadians(deg);
+            float c = (float) Math.cos(r), s2 = (float) Math.sin(r);
+            float l = (float) Math.sqrt(ax * ax + ay * ay + az * az);
+            if (l < 1e-6f) return;
+            ax /= l; ay /= l; az /= l;
+            float[] rm = new float[16];
+            identity(rm);
+            float ic = 1f - c;
+            rm[0] = c + ax * ax * ic;      rm[4] = ax * ay * ic - az * s2;  rm[8] = ax * az * ic + ay * s2;
+            rm[1] = ay * ax * ic + az * s2; rm[5] = c + ay * ay * ic;       rm[9] = ay * az * ic - ax * s2;
+            rm[2] = az * ax * ic - ay * s2; rm[6] = az * ay * ic + ax * s2;  rm[10] = c + az * az * ic;
+            float[] out = new float[16];
+            multiply(out, m, rm);
+            System.arraycopy(out, 0, m, 0, 16);
+        }
+        static void multiply(float[] out, float[] a, float[] b) {
+            float[] t = new float[16];
+            for (int c = 0; c < 4; c++)
+                for (int r = 0; r < 4; r++)
+                    t[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1]
+                            + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+            System.arraycopy(t, 0, out, 0, 16);
+        }
+        static void mulVec(float[] out, float[] m, float x, float y, float z) {
+            out[0] = m[0] * x + m[4] * y + m[8] * z + m[12];
+            out[1] = m[1] * x + m[5] * y + m[9] * z + m[13];
+            out[2] = m[2] * x + m[6] * y + m[10] * z + m[14];
+            out[3] = m[3] * x + m[7] * y + m[11] * z + m[15];
+        }
+    }
+
     static void autoSteer(Game g, float targetOff) {
         Core.Car c = g.player;
         Core.Track t = g.track;
@@ -166,7 +232,26 @@ public class SimTest {
                 String.format("%.0f%%", p.engineHealth * 100));
         boolean anyBroken = p.lightBroken[0] || p.lightBroken[1] || p.lightBroken[2] || p.lightBroken[3];
         check(anyBroken || p.glassCrack > 0f, "أضرار بصرية مسجّلة (مصباح/زجاج)",
-                "مصباح=" + anyBroken + " زجاج=" + String.format("%.2f", p.glassCrack));
+                "مصباح=" + anyBroken + " زجاج=" + String.format("%.2f", p.glassCrack)
+                        + " · أقصى سرعة اقتراب " + String.format("%.1f م/ث (%.0f كم/س)",
+                        p.maxImpactVn, p.maxImpactVn * 3.6f));
+
+        // وحدة تلف مصابيح/زجاج: تصادم أمامي مباشر (لا يعتمد على زاوية الاصطدام في السيناريو)
+        Core.Car dc = new Core.Car(Core.Spec.CARS[0], g.track);
+        dc.reset(200f, 0);
+        float sh = (float) Math.sin(dc.h), ch = (float) Math.cos(dc.h);
+        dc.applyImpact(11f, sh, ch, true);                     // ضربة أمامية 40 كم/س
+        boolean frontLight = dc.lightBroken[0] && dc.lightBroken[1];
+        boolean rearLight = dc.lightBroken[2] || dc.lightBroken[3];
+        float crackFront = dc.glassCrack;
+        Core.Car dc2 = new Core.Car(Core.Spec.CARS[0], g.track);
+        dc2.reset(200f, 0);
+        dc2.applyImpact(11f, -sh, -ch, true);                   // ضربة خلفية
+        boolean rearLight2 = dc2.lightBroken[2] && dc2.lightBroken[3];
+        check(frontLight && !rearLight, "ضربة أمامية تكسر المصابيح الأمامية فقط",
+                "أمامي=" + frontLight + " خلفي=" + rearLight);
+        check(rearLight2, "ضربة خلفية تكسر المصابيح الخلفية", "خلفي=" + rearLight2);
+        check(crackFront > 0.03f, "ضربة قوية تشقّق الزجاج", String.format("%.2f", crackFront));
 
         System.out.println("=========== 8ج) السيارة تبقى قابلة للقيادة بعد التلف ===========");
         float hp0 = p.engineHealth;
@@ -260,6 +345,100 @@ public class SimTest {
         check(passed >= 4, "تجاوز عقبة ثابتة دون توقف دائم",
                 passed + "/" + (gb.cars.size() - 1) + " عبروا 400 م، اللاعب في s="
                         + Math.round(gb.player.s) + " م");
+
+        System.out.println("=========== 14) تماس العجلات والتعليق (Rule 2) ===========");
+        Game gc = new Game();
+        gc.renderer = new Renderer(gc, gc.track);
+        gc.forcedDt = 1f / 120f;
+        gc.mode = Game.MODE_RACE; gc.laps = 3; gc.carIdx = 0;
+        gc.requestStart();
+        for (int i = 0; i < 120 * 10 && gc.phase != Game.PH_RACE; i++) gc.update();
+        final Core.Car cc = gc.player;
+
+        // (1) ساكن على سطح مستوٍ: العجلات الأربع تلامس
+        gc.ctl.throttle = 0; gc.ctl.brake = 0; gc.ctl.steer = 0; gc.ctl.hand = 0;
+        cc.u = 0; cc.v = 0; cc.r = 0;
+        for (int i = 0; i < 120 * 3; i++) gc.update();
+        float maxGapFlat = 0;
+        for (int w = 0; w < 4; w++)
+            maxGapFlat = Math.max(maxGapFlat,
+                    Math.abs(wheelBottomWorld(cc, w) - gc.track.yAt(cc.s)));
+        check(maxGapFlat < 0.002f, "العجلات الأربع تلامس الأرض على سطح مستوٍ",
+                String.format("أقصى فرق %.4f م", maxGapFlat));
+        check(Math.abs(cc.vy) < 0.05f && cc.airTime == 0f, "السيارة لا تطفو وهي واقفة",
+                String.format("vy=%.4f طيران=%.2f ث", cc.vy, cc.airTime));
+        check(Math.abs(cc.y - gc.track.yAt(cc.s)) < 0.002f, "السيارة لا تغوص في الطريق",
+                String.format("y=%.4f سطح=%.4f", cc.y, gc.track.yAt(cc.s)));
+
+        // (2) التعليق ينضغط تحت الفرملة ويمتد تحت التسارع
+        gc.ctl.throttle = 0; gc.ctl.brake = 1f;
+        for (int i = 0; i < 120; i++) gc.update();      // تسريع سابق؟ لا: نكبح من سكون
+        cc.u = 26f;
+        for (int i = 0; i < 90; i++) gc.update();
+        float compFrontBrake = (cc.wheelComp[0] + cc.wheelComp[1]) * 0.5f;
+        gc.ctl.brake = 0; gc.ctl.throttle = 1f;
+        for (int i = 0; i < 150; i++) { autoSteer(gc, 0); gc.update(); }
+        float compRearAccel = (cc.wheelComp[2] + cc.wheelComp[3]) * 0.5f;
+        check(compFrontBrake > 0.004f, "التعليق ينضغط عند الفرملة (مقدمة)",
+                String.format("انضغاط أمامي %.1f مم", compFrontBrake * 1000));
+        check(compRearAccel > 0.004f, "التعليق ينضغط عند التسارع (خلف)",
+                String.format("انضغاط خلفي %.1f مم", compRearAccel * 1000));
+
+        // (3) على المنحدر: التماس محفوظ وpitch يعمل
+        float steepIdx = 0, steep = 0;
+        for (int i = 0; i < gc.track.N; i++) {
+            float sl = Math.abs(gc.track.slopeAt(i * gc.track.step));
+            if (sl > steep) { steep = sl; steepIdx = i * gc.track.step; }
+        }
+        cc.reset(steepIdx, 0); cc.u = 0;
+        for (int i = 0; i < 60; i++) gc.update();
+        float gapSlope = 0;
+        for (int w = 0; w < 4; w++)
+            gapSlope = Math.max(gapSlope,
+                    Math.abs(wheelBottomWorld(cc, w) - gc.track.yAt(cc.s)));
+        check(gapSlope < 0.003f, "التماس محفوظ على أشد منحدر",
+                String.format("ميل %.1f° · فرق %.4f م", Math.toDegrees(steep), gapSlope));
+
+        // (4) لفّة كاملة: لا غوص/طفو في أي لحظة
+        cc.reset(0, 0);
+        gc.ctl.throttle = 1f; gc.ctl.brake = 0;
+        float worstLow = 0, worstHigh = 0, maxAir = 0;
+        for (int i = 0; i < 120 * 130; i++) {
+            autoSteer(gc, 0);
+            int i7 = ((gc.track.idx(cc.s + 30) + 7) % gc.track.N);
+            gc.ctl.brake = Math.abs(gc.track.K[i7]) > 0.016f ? 0.35f : 0f;
+            gc.update();
+            float surf = gc.track.yAt(cc.s);
+            if (cc.airTime == 0f) {           // على الأرض فقط: الطفو في الهواء سلوك فيزيائي سليم
+                for (int w = 0; w < 4; w++) {
+                    float g2 = wheelBottomWorld(cc, w) - surf;
+                    worstLow = Math.min(worstLow, g2);
+                    worstHigh = Math.max(worstHigh, g2);
+                }
+            }
+            maxAir = Math.max(maxAir, cc.airTime);
+        }
+        check(worstLow > -0.004f, "لا غوص للإطارات خلال لفّة كاملة",
+                String.format("أقصى غوص %.1f مم", -worstLow * 1000));
+        check(worstHigh < 0.006f, "لا طفو للإطارات خلال لفّة كاملة",
+                String.format("أقصى طفو %.1f مم (طيران أقصى %.2f ث)", worstHigh * 1000, maxAir));
+
+        // (5) الهبوط بعد قفزة
+        cc.reset(400f, 0);
+        cc.y = gc.track.yAt(cc.s) + 1.4f;      // 1.4 م في الهواء
+        cc.vy = 0f; cc.airTime = 0f;
+        float airFrames = 0, landV = 0;
+        boolean landed = false;
+        for (int i = 0; i < 120 * 5 && !landed; i++) {
+            gc.update();
+            if (cc.airTime > 0) airFrames += gc.forcedDt;
+            else if (airFrames > 0) { landed = true; landV = cc.landImpact; }
+        }
+        check(landed && Math.abs(cc.y - gc.track.yAt(cc.s)) < 0.01f,
+                "الهبوط بعد قفزة يعيد السيارة للسطح",
+                String.format("طيران %.2f ث · صدمة الهبوط %.2f · y=%.3f", airFrames, landV, cc.y));
+        boolean finite = !Float.isNaN(cc.x) && !Float.isNaN(cc.y) && !Float.isNaN(cc.u);
+        check(finite, "لا قيم غير منتهية بعد الهبوط", "u=" + String.format("%.1f", cc.u));
 
         System.out.println("=========== 11) الكاميرات ===========");
         boolean camOk = true;

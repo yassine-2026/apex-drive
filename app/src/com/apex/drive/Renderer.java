@@ -1573,6 +1573,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             "layout(location = 1) in vec2 aUV;\n" +
             "layout(location = 2) in float aTint;\n" +
             "uniform mat4 uProj, uView;\n" +
+            "uniform vec3 uCam;   // كان مستخدماً في vN بدون تعريف → فشل ترجمة برنامج النباتات بالكامل\n" +
             "out vec2 vUV; out float vTint; out vec3 vW; out vec3 vN;\n" +
             "void main() {\n" +
             "  vW = aPos; vUV = aUV; vTint = aTint;\n" +
@@ -1973,6 +1974,16 @@ public class Renderer implements GLSurfaceView.Renderer {
             "}\n";
 
     static final String FS_LUM = "#version 300 es\n" +
+            "/* رأس إلزامي لشيدرات ما بعد المعالجة.\n" +
+            "   GLSL ES 3.0 يوجب تحديد دقة الفاصلة العائمة في الشيدر المجزّأ؛ غيابه كان\n" +
+            "   يمنع ترجمة FS_COPY/FS_FXAA/FS_BLUR/FS_BRIGHT/FS_LUM/FS_COMBINE على أي تعريف صارم. */\n" +
+            "precision highp float;\n" +
+            "precision highp int;\n" +
+            "precision highp sampler2D;\n" +
+            "precision highp sampler3D;\n" +
+            "precision highp samplerCube;\n" +
+            "float hash21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+            "vec3 aces(vec3 x){ return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" +
             "in vec2 vUV;\n" +
             "uniform sampler2D uTex;\n" +
             "uniform vec2 uTexel;\n" +
@@ -2391,6 +2402,16 @@ public class Renderer implements GLSurfaceView.Renderer {
             "}\n";
 
     static final String FS_COMBINE = "#version 300 es\n" +
+            "/* رأس إلزامي لشيدرات ما بعد المعالجة.\n" +
+            "   GLSL ES 3.0 يوجب تحديد دقة الفاصلة العائمة في الشيدر المجزّأ؛ غيابه كان\n" +
+            "   يمنع ترجمة FS_COPY/FS_FXAA/FS_BLUR/FS_BRIGHT/FS_LUM/FS_COMBINE على أي تعريف صارم. */\n" +
+            "precision highp float;\n" +
+            "precision highp int;\n" +
+            "precision highp sampler2D;\n" +
+            "precision highp sampler3D;\n" +
+            "precision highp samplerCube;\n" +
+            "float hash21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+            "vec3 aces(vec3 x){ return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" +
             "in vec2 vUV;\n" +
             "uniform sampler2D uColor;\n" +
             "uniform sampler2D uAO;\n" +
@@ -2663,6 +2684,16 @@ public class Renderer implements GLSurfaceView.Renderer {
             "}\n";
 
     static final String FS_BRIGHT = "#version 300 es\n" +
+            "/* رأس إلزامي لشيدرات ما بعد المعالجة.\n" +
+            "   GLSL ES 3.0 يوجب تحديد دقة الفاصلة العائمة في الشيدر المجزّأ؛ غيابه كان\n" +
+            "   يمنع ترجمة FS_COPY/FS_FXAA/FS_BLUR/FS_BRIGHT/FS_LUM/FS_COMBINE على أي تعريف صارم. */\n" +
+            "precision highp float;\n" +
+            "precision highp int;\n" +
+            "precision highp sampler2D;\n" +
+            "precision highp sampler3D;\n" +
+            "precision highp samplerCube;\n" +
+            "float hash21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+            "vec3 aces(vec3 x){ return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" +
             "in vec2 vUV;\n" +
             "uniform sampler2D uTex;\n" +
             "uniform float uThresh;\n" +
@@ -2675,17 +2706,47 @@ public class Renderer implements GLSurfaceView.Renderer {
             "}\n";
 
     static final String FS_COPY = "#version 300 es\n" +
+            "/* رأس إلزامي لشيدرات ما بعد المعالجة.\n" +
+            "   GLSL ES 3.0 يوجب تحديد دقة الفاصلة العائمة في الشيدر المجزّأ؛ غيابه كان\n" +
+            "   يمنع ترجمة FS_COPY/FS_FXAA/FS_BLUR/FS_BRIGHT/FS_LUM/FS_COMBINE على أي تعريف صارم. */\n" +
+            "precision highp float;\n" +
+            "precision highp int;\n" +
+            "precision highp sampler2D;\n" +
+            "precision highp sampler3D;\n" +
+            "precision highp samplerCube;\n" +
+            "float hash21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+            "vec3 aces(vec3 x){ return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" +
             "in vec2 vUV;\n" +
             "uniform sampler2D uTex;\n" +
             "out vec4 oc;\n" +
             "void main() { oc = vec4(texture(uTex, vUV).rgb, 1.0); }\n";
 
     static final String FS_EMPTY = "#version 300 es\n" +
+            "/* رأس إلزامي لشيدرات ما بعد المعالجة.\n" +
+            "   GLSL ES 3.0 يوجب تحديد دقة الفاصلة العائمة في الشيدر المجزّأ؛ غيابه كان\n" +
+            "   يمنع ترجمة FS_COPY/FS_FXAA/FS_BLUR/FS_BRIGHT/FS_LUM/FS_COMBINE على أي تعريف صارم. */\n" +
+            "precision highp float;\n" +
+            "precision highp int;\n" +
+            "precision highp sampler2D;\n" +
+            "precision highp sampler3D;\n" +
+            "precision highp samplerCube;\n" +
+            "float hash21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+            "vec3 aces(vec3 x){ return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" +
             "precision mediump float;\n" +
             "out vec4 oc;\n" +
             "void main() { oc = vec4(1.0); }\n";
 
     static final String FS_BLUR = "#version 300 es\n" +
+            "/* رأس إلزامي لشيدرات ما بعد المعالجة.\n" +
+            "   GLSL ES 3.0 يوجب تحديد دقة الفاصلة العائمة في الشيدر المجزّأ؛ غيابه كان\n" +
+            "   يمنع ترجمة FS_COPY/FS_FXAA/FS_BLUR/FS_BRIGHT/FS_LUM/FS_COMBINE على أي تعريف صارم. */\n" +
+            "precision highp float;\n" +
+            "precision highp int;\n" +
+            "precision highp sampler2D;\n" +
+            "precision highp sampler3D;\n" +
+            "precision highp samplerCube;\n" +
+            "float hash21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+            "vec3 aces(vec3 x){ return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" +
             "in vec2 vUV;\n" +
             "uniform sampler2D uTex;\n" +
             "uniform vec2 uDir;\n" +
@@ -2822,7 +2883,10 @@ public class Renderer implements GLSurfaceView.Renderer {
             "  return sum / wsum;\n" +
             "}\n" +
             "void main() {\n" +
-            "  float expo = texture(uExposure, vec2(0.5)).r;\n" +
+            "  // حماية التعريض: قيمة صفر أو غير منتهية تعني انهيار سلسلة القياس (شاشة سوداء/محروقة)\n" +
+            "  float expoRaw = texture(uExposure, vec2(0.5)).r;\n" +
+            "  float expo = (expoRaw > 0.001 && expoRaw < 1000.0) ? expoRaw : 1.0;\n" +
+            "  expo = clamp(expo, 0.06, 14.0);\n" +
             "  float depth = texture(uDepth, vUV).r;\n" +
             "  // ‏CoC من عمق المشهد الحقيقي\n" +
             "  vec4 vp = uInvProj * vec4(vUV * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);\n" +
@@ -2897,6 +2961,16 @@ public class Renderer implements GLSurfaceView.Renderer {
             "}\n";
 
     static final String FS_FXAA = "#version 300 es\n" +
+            "/* رأس إلزامي لشيدرات ما بعد المعالجة.\n" +
+            "   GLSL ES 3.0 يوجب تحديد دقة الفاصلة العائمة في الشيدر المجزّأ؛ غيابه كان\n" +
+            "   يمنع ترجمة FS_COPY/FS_FXAA/FS_BLUR/FS_BRIGHT/FS_LUM/FS_COMBINE على أي تعريف صارم. */\n" +
+            "precision highp float;\n" +
+            "precision highp int;\n" +
+            "precision highp sampler2D;\n" +
+            "precision highp sampler3D;\n" +
+            "precision highp samplerCube;\n" +
+            "float hash21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }\n" +
+            "vec3 aces(vec3 x){ return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n" +
             "in vec2 vUV;\n" +
             "uniform sampler2D uTex;\n" +
             "uniform vec2 uTexel;\n" +
@@ -2954,6 +3028,24 @@ public class Renderer implements GLSurfaceView.Renderer {
         if (ok[0] == 0) { note("link", GLES30.glGetProgramInfoLog(p)); return 0; }
         return p;
     }
+
+    /**
+     * برنامج نسخ احتياطي لا يمكن أن يفشل: يُستخدم إذا فشل ترجمة FS_COPY على تعريف غريب،
+     * حتى لا يبقى السطح الرسمي بلا رسم (سبب محتمل لمنطقة سوداء على الشاشة).
+     */
+    private int progBlitFallback;
+
+    static final String VS_BLIT_FALLBACK = "#version 300 es\n" +
+            "const vec2 P[3] = vec2[3](vec2(-1.0,-1.0), vec2(3.0,-1.0), vec2(-1.0,3.0));\n" +
+            "out vec2 vUV;\n" +
+            "void main(){ vec2 p = P[gl_VertexID]; vUV = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }\n";
+
+    static final String FS_BLIT_FALLBACK = "#version 300 es\n" +
+            "precision highp float;\n" +
+            "uniform sampler2D uTex;\n" +
+            "in vec2 vUV;\n" +
+            "out vec4 oc;\n" +
+            "void main(){ oc = vec4(texture(uTex, vUV).rgb, 1.0); }\n";
 
     static int compile(String vs, String fs) {
         int v = GLES30.glCreateShader(GLES30.GL_VERTEX_SHADER);
@@ -3111,6 +3203,10 @@ public class Renderer implements GLSurfaceView.Renderer {
         progGod = compile(VS_POST, FS_GOD);
         progBright = compile(VS_POST, FS_BRIGHT);
         progCopy = compile(VS_POST, FS_COPY);
+        if (progCopy == 0) {
+            progBlitFallback = compile(VS_BLIT_FALLBACK, FS_BLIT_FALLBACK);
+            if (progBlitFallback != 0) note("progCopy", "استُخدم برنامج نسخ احتياطي مدمج");
+        }
         progBlur = compile(VS_POST, FS_BLUR);
         progFinal = compile(VS_POST, FS_FINAL);
         progFxaa = compile(VS_POST, FS_FXAA);
@@ -3285,6 +3381,20 @@ public class Renderer implements GLSurfaceView.Renderer {
         lumFbo = mkFbo(lumTex);
         expTexA = mkTex(1, 1, GLES30.GL_RGBA16F, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT);
         expTexB = mkTex(1, 1, GLES30.GL_RGBA16F, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT);
+        // تعريض ابتدائي = 1: لو فشل مسار القياس لأي سبب، لا نضرب الصورة في صفر (شاشة سوداء)
+        {
+            float[] one = {1f, 1f, 1f, 1f};
+            java.nio.FloatBuffer fb0 = java.nio.ByteBuffer.allocateDirect(16)
+                    .order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer();
+            fb0.put(one).position(0);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, expTexA);
+            GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, 1, 1, GLES30.GL_RGBA,
+                    GLES30.GL_FLOAT, fb0);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, expTexB);
+            GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, 1, 1, GLES30.GL_RGBA,
+                    GLES30.GL_FLOAT, fb0);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0);
+        }
         expFbo = mkFbo(expTexA);
         bloomTexA = mkTex(qw, qh, GLES30.GL_RGBA16F, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT);
         bloomTexB = mkTex(qw, qh, GLES30.GL_RGBA16F, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT);
@@ -3535,7 +3645,16 @@ public class Renderer implements GLSurfaceView.Renderer {
         terrNear = Terrain.load(assets, "world/heightmap.bin", 56, 0f);
         terrFar = Terrain.load(assets, "world/heightmap_far.bin", 80, -2.5f);
         if (terrNear != null) { terrNear.drawDistance = 2200f; terrNear.build(); }
-        if (terrFar != null) { terrFar.drawDistance = 4200f; terrFar.build(); }
+        // 3.3: خياطة التضاريس البعيدة مع القريبة + تنّورة تبلغ ما بعد مستوى القطع
+        if (terrFar != null) {
+            if (terrNear != null) {
+                terrFar.stitchFrom = terrNear;
+                terrFar.innerHalf = (terrNear.n - 1) * terrNear.step * 0.5f - 2f * terrFar.step;
+            }
+            terrFar.skirtExt = 3800f;          // 2400 + 3800 = 6200 م > 4200 م (سطح القطع)
+            terrFar.build();
+        }
+        if (terrFar != null) terrFar.drawDistance = 4200f;   // build تمّ أعلاه بعد الخياطة (تجنّب بناء مزدوج)
 
         // ملف ارتفاع الطريق الحقيقي → فيزياء الحلبة
         try {
@@ -3699,15 +3818,32 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glBindVertexArray(0);
     }
 
-    @Override public void onSurfaceChanged(GL10 gl, int w, int h) {
+    /** يحدّثها الواجهة من خيط UI؛ تكشف أي اختلاف بين مقاس السطح ومقاس العرض الحقيقي
+     *  (كان الاختلاف يترك جزءاً من السطح بلا رسم = منطقة سوداء). */
+    volatile int requestedW = 0, requestedH = 0;
+
+    /** يعيد بناء المخازن عند تغيّر المقاس — من onSurfaceChanged أو من مراقب الإطار. */
+    void resize(int w, int h) {
         surfW = w; surfH = h;
         GLES30.glViewport(0, 0, w, h);
         float sc = 1f;
         long px = (long) w * (long) h;
         if (px > MAX_PIXELS) sc = (float) Math.sqrt((double) MAX_PIXELS / (double) px);
-        renderScale = Math.max(0.55f, Math.min(1f, sc));
-        int rw = Math.max(360, (int) (w * renderScale));
-        int rh = Math.max(360, (int) (h * renderScale));
+        renderScale = Math.max(0.45f, Math.min(1f, sc));
+        int rw = (int) (w * renderScale);
+        int rh = (int) (h * renderScale);
+        // قصّ بنفس النسبة على المحورين (القصّ المستقل كان يشوّه النسبة على النوافذ الصغيرة)
+        int minDim = 320;
+        if (rw < minDim || rh < minDim) {
+            float k = Math.min(1f, (float) Math.min(Math.max(rw, minDim), Math.max(rh, minDim)) / 1f);
+            int lim = Math.min(rw, rh);
+            if (lim < minDim && lim > 0) {
+                float f = (float) minDim / lim;
+                rw = (int) (rw * f); rh = (int) (rh * f);
+            }
+            renderScale = (float) rw / Math.max(1, w);
+        }
+        rw = Math.max(64, rw); rh = Math.max(64, rh);
         try {
             createFBOs(rw, rh);
         } catch (Throwable t) {
@@ -3717,7 +3853,16 @@ public class Renderer implements GLSurfaceView.Renderer {
         Matrix.perspectiveM(proj, 0, 62f, aspect, 0.25f, 4200f);
     }
 
+    @Override public void onSurfaceChanged(GL10 gl, int w, int h) {
+        resize(w, h);
+    }
+
     @Override public void onDrawFrame(GL10 gl) {
+        // مراقب المقاس: إن اختلف مقاس السطح عن مقاس العرض الحقيقي نعيد البناء فوراً
+        int rw0 = requestedW, rh0 = requestedH;
+        if (rw0 > 0 && rh0 > 0 && (Math.abs(rw0 - surfW) > 1 || Math.abs(rh0 - surfH) > 1)) {
+            try { resize(rw0, rh0); } catch (Throwable t) { note("resize", String.valueOf(t)); }
+        }
         if (fatalMsg != null) {
             GLES30.glClearColor(0.06f, 0.07f, 0.09f, 1f);
             GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT | GLES30.GL_DEPTH_BUFFER_BIT);
@@ -4298,7 +4443,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             // نقل النتيجة إلى التاريخ
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, taaHistFbo);
             GLES30.glViewport(0, 0, w, h);
-            use(progCopy);
+            use(progBlitFallback != 0 ? progBlitFallback : progCopy);
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, taaTex);
             GLES30.glUniform1i(uni("uTex"), 0);
@@ -4306,7 +4451,7 @@ public class Renderer implements GLSurfaceView.Renderer {
         } else {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, taaHistFbo);
             GLES30.glViewport(0, 0, w, h);
-            use(progCopy);
+            use(progBlitFallback != 0 ? progBlitFallback : progCopy);
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, combineTex);
             GLES30.glUniform1i(uni("uTex"), 0);
@@ -4421,7 +4566,7 @@ public class Renderer implements GLSurfaceView.Renderer {
             GLES30.glUniform2f(uni("uTexel"), texel[0], texel[1]);
             quad();
         } else {
-            use(progCopy);
+            use(progBlitFallback != 0 ? progBlitFallback : progCopy);
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, finalTex);
             GLES30.glUniform1i(uni("uTex"), 0);
@@ -4692,18 +4837,25 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glDisable(GLES30.GL_CULL_FACE);
         GLES30.glBindVertexArray(birdVaoB);
         float[] nm = new float[9];
+        // 3.3: كان السرب 14 طائراً على نصف قطر واحد وارتفاع شبه ثابت ⇒ يظهر كسطر نقاط
+        //      عبر السماء (الخط المنقّط في الفيديو). الآن مجموعتان متفاوتتان بعيداً وعالياً.
         for (int i = 0; i < birdCountB; i++) {
             float ph = (float) i / birdCountB;
-            float t = timeSec * (0.14f + ph * 0.03f) + ph * 6.2832f;
-            float rad = 46f + ph * 70f;
-            float bx = cam[0] + (float) Math.cos(t) * rad;
-            float bz = cam[2] + (float) Math.sin(t) * rad;
-            float by = 16f + ph * 26f + (float) Math.sin(timeSec * 0.7f + ph * 4f) * 1.6f;
-            float flap = (float) Math.sin(timeSec * 7.5f + ph * 5f);
+            // مواضع شبه عشوائية ثابتة (hash) بدل حلقة منتظمة
+            float h1 = hash01(i * 12.9898f + 4.1f);
+            float h2 = hash01(i * 78.233f + 11.7f);
+            float h3 = hash01(i * 39.425f + 2.3f);
+            float t = timeSec * (0.055f + h1 * 0.035f) + ph * 6.2832f;
+            float rad = 110f + h2 * 90f;
+            float bx = cam[0] + (float) Math.cos(t) * rad + (h1 - 0.5f) * 70f;
+            float bz = cam[2] + (float) Math.sin(t) * rad + (h2 - 0.5f) * 70f;
+            float by = 42f + h3 * 45f + (float) Math.sin(timeSec * 0.5f + ph * 4f) * 3.2f;
+            float flap = (float) Math.sin(timeSec * 6.2f + ph * 5f);
+            float sc = 1.1f + h3 * 0.9f;
             Matrix.setIdentityM(model, 0);
             Matrix.translateM(model, 0, bx, by, bz);
             Matrix.rotateM(model, 0, (float) Math.toDegrees(-t) - 90f, 0, 1, 0);
-            Matrix.scaleM(model, 0, 1.6f, 1.0f + flap * 0.55f, 1.6f);
+            Matrix.scaleM(model, 0, 1.6f * sc, (1.0f + flap * 0.55f) * sc, 1.6f * sc);
             GLES30.glUniformMatrix4fv(uni("uModel"), 1, false, model, 0);
             normalMat3(model, nm);
             GLES30.glUniformMatrix3fv(uni("uNrmM"), 1, false, nm, 0);
@@ -4968,8 +5120,8 @@ public class Renderer implements GLSurfaceView.Renderer {
                 drivers[ci] = d;
             }
             boolean hideHead = c.isPlayer && game.camMode == 1;
-            float roll = Core.clamp(-c.ay * 0.006f, -0.09f, 0.09f);
-            float pitch2 = Core.clamp(c.ax * 0.005f, -0.07f, 0.07f);
+            float roll = c.bodyRoll();
+            float pitch2 = c.bodyPitch();
             bodyMatrix(model, c, roll, pitch2);
             drvMb.n = 0;
             d.build(drvMb, c, hideHead);
@@ -5200,8 +5352,8 @@ public class Renderer implements GLSurfaceView.Renderer {
             int ci = specIndex(c);
             if (gpu[ci] == null) continue;
             if (!nearCamera(c, 95f)) continue;
-            float roll = Core.clamp(-c.ay * 0.006f, -0.09f, 0.09f);
-            float pitch2 = Core.clamp(c.ax * 0.005f, -0.07f, 0.07f);
+            float roll = c.bodyRoll();
+            float pitch2 = c.bodyPitch();
             bodyMatrix(model, c, roll, pitch2);
             curCar = c;
             drawGltfCar(ci, c, model, 0);
@@ -5215,8 +5367,8 @@ public class Renderer implements GLSurfaceView.Renderer {
             int ci = specIndex(c);
             if (gpu[ci] == null) continue;
             if (!nearCamera(c, 95f)) continue;
-            float roll = Core.clamp(-c.ay * 0.006f, -0.09f, 0.09f);
-            float pitch2 = Core.clamp(c.ax * 0.005f, -0.07f, 0.07f);
+            float roll = c.bodyRoll();
+            float pitch2 = c.bodyPitch();
             bodyMatrix(model, c, roll, pitch2);
             curCar = c;
             drawGltfCar(ci, c, model, 1);
@@ -5437,9 +5589,12 @@ public class Renderer implements GLSurfaceView.Renderer {
             boolean front = w < 2;
             float steer = front ? c.steerAngle : 0f;
             float spin = front ? c.spin[0] : c.spin[2];
+            // 3.3: العجلة تتبع سطح الطريق فعلياً — إزاحة رأسية من تعليق السيارة
+            float dy = c.wheelPlantDyAt(nd.t[0], nd.t[1], nd.t[2], w,
+                    c.bodyRollVis, c.bodyPitchVis);
             float[] wm = new float[16];
             Matrix.setIdentityM(wm, 0);
-            Matrix.translateM(wm, 0, nd.t[0], nd.t[1], nd.t[2]);
+            Matrix.translateM(wm, 0, nd.t[0], nd.t[1] + dy, nd.t[2]);
             Matrix.rotateM(wm, 0, (float) Math.toDegrees(steer), 0, 1, 0);
             Matrix.rotateM(wm, 0, (float) Math.toDegrees(spin), 1, 0, 0);
             float[] full = new float[16];
@@ -5548,6 +5703,11 @@ public class Renderer implements GLSurfaceView.Renderer {
         return -1;
     }
 
+    static float hash01(float x) {
+        float v = (float) Math.sin(x) * 43758.5453f;
+        return v - (float) Math.floor(v);
+    }
+
     static void normalMat3(float[] m4, float[] out) {
         // مقلوب منقول للمصفوفة 3×3
         float a = m4[0], b = m4[1], cc = m4[2];
@@ -5562,8 +5722,12 @@ public class Renderer implements GLSurfaceView.Renderer {
     }
 
     void bodyMatrix(float[] out, Core.Car c, float roll, float pitch) {
+        c.bodyRollVis = roll;
+        c.bodyPitchVis = pitch;
         Matrix.setIdentityM(out, 0);
-        Matrix.translateM(out, 0, c.x, c.y + 0.02f, c.z);
+        // 3.3: أصل الجسم = سطح الإسفلت المرئي، منخفضاً بمقدار انضغاط التعليق (غطس/قرفصاء حقيقي)
+        // أصل الجسم = سطح الإسفلت تماماً (كان +0.02) ناقص انضغاط التعليق
+        Matrix.translateM(out, 0, c.x, c.y - c.avgComp(), c.z);
         Matrix.rotateM(out, 0, (float) Math.toDegrees(c.h), 0, 1, 0);
         Matrix.rotateM(out, 0, (float) Math.toDegrees(roll), 0, 0, 1);
         Matrix.rotateM(out, 0, (float) Math.toDegrees(pitch), 1, 0, 0);
