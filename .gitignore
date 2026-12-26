@@ -11,3 +11,8 @@ keystore.jks
 # ملفات مؤقتة
 docs/preview/
 *.log
+
+# مخازن مؤقتة لأدوات الأصول (تُنزَّل عند الحاجة)
+tools/world_src/tiles/
+tools/audio_src/
+__pycache__/

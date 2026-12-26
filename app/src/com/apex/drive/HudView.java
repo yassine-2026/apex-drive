@@ -213,8 +213,10 @@ public class HudView extends View {
         // زر البدء
         roundRect(c, btnStart, 16 * dp, 0xFFF2B33D, 0x00FFFFFF, 0);
         text(c, "ابدأ السباق", btnStart.centerX(), btnStart.centerY() + 11 * dp, 24 * dp, 0xFF101722, tfBlack, Paint.Align.CENTER);
-        text(c, "مجسمات السيارات: vinish.dev — رخصة CC BY 4.0 · محرك مكتوب بالكامل يدوياً", cx, H - 6 * dp,
-                9 * dp, 0x77FFFFFF, tfNum, Paint.Align.CENTER);
+        text(c, "سيارات: vinish.dev (CC BY 4.0) · أصوات محركات حقيقية: Wikimedia Commons (CC BY 3.0)",
+                cx, H - 12 * dp, 9 * dp, 0x77FFFFFF, tfNum, Paint.Align.CENTER);
+        text(c, "إطارات واصطدام: OpenGameArt · نسخ ونصوص وسماء: Poly Haven (CC0) · تضاريس: DEM حقيقي (AWS Open Data)",
+                cx, H - 5 * dp, 9 * dp, 0x66FFFFFF, tfNum, Paint.Align.CENTER);
     }
 
     /* --------- HUD --------- */

@@ -23,6 +23,7 @@ public class MainActivity extends Activity implements Choreographer.FrameCallbac
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         audio = new AudioEngine();
+        audio.setAssets(getAssets());
         game.audio = audio;
 
         gl = new GLSurfaceView(this);

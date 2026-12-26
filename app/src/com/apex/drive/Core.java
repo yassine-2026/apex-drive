@@ -135,6 +135,25 @@ final class Core {
         }
 
         float yAt(float s) { return PY[idx(s)]; }
+
+        /** يستبدل المنحدر الإجرائي بملف ارتفاع طريق حقيقي (من DEM حقيقي) ويعيد حساب الميل. */
+        void applyProfile(float[] prof, float pstep) {
+            int m = prof.length;
+            if (m < 8) return;
+            for (int i = 0; i < N; i++) {
+                float t = (float) i / N * m;
+                int j = (int) t;
+                float f = t - j;
+                if (j < 0) j = 0;
+                if (j >= m) j = m - 1;
+                int j1 = (j + 1) % m;
+                PY[i] = prof[j] * (1 - f) + prof[j1] * f;
+            }
+            for (int i = 0; i < N; i++) {
+                int i1 = (i + 1) % N;
+                SLOPE[i] = clamp((float) Math.atan2(PY[i1] - PY[i], step), -0.13f, 0.13f);
+            }
+        }
         float slopeAt(float s) { return SLOPE[idx(s)]; }
         float headingAt(float s) { int i = idx(s); return (float) Math.atan2(TX[i], TZ[i]); }
 

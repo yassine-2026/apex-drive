@@ -7,6 +7,7 @@ import android.opengl.Matrix;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.nio.ShortBuffer;
 import java.util.List;
 import java.util.Random;
 
@@ -121,7 +122,16 @@ public class Renderer implements GLSurfaceView.Renderer {
     private int cuProj, cuView, cuModel, cuNrm, cuSun, cuCam, cuFogC, cuFogD,
             cuBase, cuTex, cuHasTex, cuMetal, cuRough, cuAlpha, cuCutoff, cuEmis;
     private int uProj, uView, uModel, uSun, uCam, uFogC, uFogD, uUnlit, uSpec;
-    private int suInvVP, suSun;
+    private int suInvVP, suSun, suSky;
+
+    // تضاريس وأسفلت حقيقيان
+    Terrain terrNear, terrFar;
+    private int progTerr;
+    private int tuProj, tuView, tuSun, tuCam, tuFogC, tuFogD, tuMode;
+    private int tuTA, tuTB, tuTC, tuTD, tuTE, tuTF;
+    private int texGroundA, texGroundN, texRockA, texRockN, texRoadA, texRoadN, texSky;
+    private int roadVbo, roadCount, roadVao, roadIbo;
+    private android.graphics.Bitmap[] bmpKeep = new android.graphics.Bitmap[8];
     private final FloatBuffer vertTmp;
 
     // المشهد
@@ -142,9 +152,10 @@ public class Renderer implements GLSurfaceView.Renderer {
     private final float[] invVP = new float[16];
     private int wpx = 1080, hpx = 1920;
 
-    static final float[] SUN = {0.42f, 0.34f, 0.86f};
-    static final float[] FOG = {0.92f, 0.70f, 0.52f};
-    static final float FOGDENS = 0.00060f;
+    // اتجاه الشمس مشتق من HDRI الحقيقي (alps_field): ارتفاع 42.1°، سمت 36.1°
+    static final float[] SUN = {0.437f, 0.670f, -0.599f};
+    static final float[] FOG = {0.60f, 0.65f, 0.70f};
+    static final float FOGDENS = 0.00040f;
 
     Core.Track track;
     Game game;
@@ -220,20 +231,94 @@ public class Renderer implements GLSurfaceView.Renderer {
 
     static final String FS_SKY = "#version 300 es\n" +
             "precision highp float;\n" +
-            "in vec3 vDir; uniform vec3 uSunDir; out vec4 oc;\n" +
+            "in vec3 vDir; uniform sampler2D uSky; uniform vec3 uSunDir; out vec4 oc;\n" +
             "void main(){\n" +
             "  vec3 d=normalize(vDir);\n" +
-            "  float h=clamp(d.y,-1.0,1.0);\n" +
-            "  vec3 zen=vec3(0.10,0.20,0.46);\n" +
-            "  vec3 hor=vec3(1.05,0.62,0.34);\n" +
-            "  vec3 low=vec3(0.42,0.30,0.24);\n" +
-            "  vec3 col = h>0.0 ? mix(hor,zen,pow(h,0.48)) : mix(hor,low,pow(-h,0.40));\n" +
+            "  float u=atan(d.z,d.x)/6.2831853+0.5;\n" +
+            "  float v=acos(clamp(d.y,-1.0,1.0))/3.1415926;\n" +
+            "  vec3 col=texture(uSky,vec2(u,v)).rgb;\n" +
+            "  col=pow(col,vec3(1.06));\n" +
             "  float s=max(dot(d,normalize(uSunDir)),0.0);\n" +
-            "  col += vec3(1.0,0.72,0.42)*pow(s,900.0)*2.4;\n" +
-            "  col += vec3(1.0,0.60,0.32)*pow(s,14.0)*0.34;\n" +
-            "  col += vec3(1.0,0.52,0.26)*pow(s,3.0)*0.10;\n" +
+            "  col+=vec3(1.0,0.88,0.66)*pow(s,260.0)*1.35;\n" +
+            "  col+=vec3(1.0,0.82,0.58)*pow(s,16.0)*0.14;\n" +
             "  oc=vec4(col,1.0);\n" +
-            "}";
+            "}\n";
+
+    // ---------------- تضاريس حقيقية + أسفلت حقيقي ----------------
+    static final String VS_TERR = "#version 300 es\n" +
+            "layout(location=0) in vec3 aPos;\n" +
+            "layout(location=1) in vec3 aNrm;\n" +
+            "layout(location=2) in float aShade;\n" +
+            "layout(location=3) in vec2 aUV;\n" +
+            "uniform mat4 uProj,uView;\n" +
+            "out vec3 vN,vW; out float vSh; out vec2 vUV;\n" +
+            "void main(){ vW=aPos; vN=aNrm; vSh=aShade; vUV=aUV;\n" +
+            "  gl_Position=uProj*uView*vec4(aPos,1.0); }";
+
+    static final String FS_TERR = "#version 300 es\n" +
+            "precision highp float;\n" +
+            "in vec3 vN,vW; in float vSh; in vec2 vUV;\n" +
+            "uniform vec3 uSun,uCam,uFogC; uniform float uFogD,uMode;\n" +
+            "uniform sampler2D uTA,uTB,uTC,uTD,uTE,uTF;\n" +
+            "out vec4 oc;\n" +
+            "vec3 s2l(vec3 c){ return pow(c,vec3(2.2)); }\n" +
+            "mat3 cotFrame(vec3 N,vec3 p,vec2 uv){\n" +
+            "  vec3 dp1=dFdx(p),dp2=dFdy(p); vec2 du1=dFdx(uv),du2=dFdy(uv);\n" +
+            "  vec3 dp2p=cross(dp2,N),dp1p=cross(N,dp1);\n" +
+            "  vec3 T=dp2p*du1.x+dp1p*du2.x, B=dp2p*du1.y+dp1p*du2.y;\n" +
+            "  float inv=max(dot(T,T),dot(B,B)); inv=inversesqrt(max(inv,1e-8));\n" +
+            "  return mat3(T*inv,B*inv,N);\n" +
+            "}\n" +
+            "void main(){\n" +
+            "  vec3 V=normalize(uCam-vW);\n" +
+            "  vec3 N=normalize(vN); if(dot(N,V)<0.0) N=-N;\n" +
+            "  vec3 L=normalize(uSun);\n" +
+            "  float dist=length(uCam-vW);\n" +
+            "  vec3 alb; vec3 nmp; float gloss; float nstr; vec2 tuv;\n" +
+            "  if(uMode>0.5){\n" +
+            "    tuv=vUV;\n" +
+            "    alb=s2l(texture(uTE,tuv,1.0).rgb)*0.80;\n" +
+            "    nmp=texture(uTF,tuv*vec2(2.0,2.0)).rgb*2.0-1.0;\n" +
+            "    gloss=0.45; nstr=0.55;\n" +
+            "  } else {\n" +
+            "    tuv=vUV*0.042;\n" +
+            "    float slope=1.0-clamp(N.y,0.0,1.0);\n" +
+            "    float rockW=smoothstep(0.32,0.74,slope);\n" +
+            "    rockW=clamp(rockW+smoothstep(120.0,300.0,vW.y-1850.0)*0.45,0.0,1.0);\n" +
+            "    vec3 gA=s2l(texture(uTA,tuv).rgb);\n" +
+            "    float lum=dot(gA,vec3(0.30,0.59,0.11));\n" +
+            "    gA=mix(vec3(lum),gA,0.80)*vec3(1.00,0.99,0.94);\n" +
+            "    float macro=texture(uTA,vW.xz*0.0042).g;\n" +
+            "    gA*=mix(0.74,1.20,macro);\n" +
+            "    vec3 gN=texture(uTB,tuv).rgb*2.0-1.0;\n" +
+            "    vec3 bw=pow(abs(N),vec3(4.0)); bw/=max(bw.x+bw.y+bw.z,1e-4);\n" +
+            "    vec2 ux=vW.zy*0.075, uy=vW.xz*0.075, uz=vW.xy*0.075;\n" +
+            "    vec3 rA=s2l(texture(uTC,ux).rgb)*bw.x+s2l(texture(uTC,uy).rgb)*bw.y+s2l(texture(uTC,uz).rgb)*bw.z;\n" +
+            "    vec3 rN1=texture(uTD,ux).rgb*2.0-1.0, rN2=texture(uTD,uy).rgb*2.0-1.0, rN3=texture(uTD,uz).rgb*2.0-1.0;\n" +
+            "    rA*=vec3(0.86,0.84,0.80);\n" +
+            "    alb=mix(gA,rA,rockW);\n" +
+            "    nmp=mix(gN,(rN1*bw.x+rN2*bw.y+rN3*bw.z),rockW);\n" +
+            "    gloss=0.10; nstr=0.95;\n" +
+            "  }\n" +
+            "  float fade=clamp(1.0-dist/190.0,0.0,1.0);\n" +
+            "  mat3 tf=cotFrame(N,vW,tuv*7.0);\n" +
+            "  vec3 Nm=normalize(tf*vec3(nmp.xy*nstr*mix(0.22,1.0,fade),max(nmp.z,0.30)));\n" +
+            "  if(!gl_FrontFacing) Nm=-Nm;\n" +
+            "  float ndl=max(dot(Nm,L),0.0);\n" +
+            "  float sh=clamp(vSh,0.0,1.0);\n" +
+            "  if(uMode>0.5) sh=max(sh,0.88);\n" +
+            "  vec3 skyA=mix(vec3(0.038,0.042,0.040),vec3(0.090,0.120,0.170),clamp(N.y*0.5+0.5,0.0,1.0));\n" +
+            "  vec3 sunC=vec3(1.00,0.94,0.84)*2.05;\n" +
+            "  vec3 col=alb*(skyA*sh*1.55+sunC*ndl*sh);\n" +
+            "  vec3 H=normalize(L+V);\n" +
+            "  float sp=pow(max(dot(Nm,H),0.0),mix(10.0,300.0,gloss));\n" +
+            "  col+=vec3(1.0,0.96,0.90)*sp*(uMode>0.5?0.55:0.05)*ndl*sh;\n" +
+            "  col=col/(1.0+col)*1.12;\n" +
+            "  col=pow(clamp(col,0.0,1.0),vec3(1.0/2.2));\n" +
+            "  float f=1.0-exp(-pow(dist*uFogD,1.75)*1.25);\n" +
+            "  col=mix(col,uFogC,clamp(f,0.0,0.985));\n" +
+            "  oc=vec4(col,1.0);\n" +
+            "}\n";
 
     static final String VS_CAR = "#version 300 es\n" +
             "layout(location=0) in vec3 aPos;\n" +
@@ -282,6 +367,14 @@ public class Renderer implements GLSurfaceView.Renderer {
             "  col=mix(col,uFogC,clamp(f,0.0,0.97));\n" +
             "  oc=vec4(col,a);\n" +
             "}";
+
+    /** تصدير الشيدرات الحقيقية لاختبارها في WebGL (مرآة مطابقة لما يعمل على الجهاز). */
+    public static String shaderBundle() {
+        return "==VS_TERR==\n" + VS_TERR + "\n==FS_TERR==\n" + FS_TERR
+                + "\n==VS_SKY==\n" + VS_SKY + "\n==FS_SKY==\n" + FS_SKY
+                + "\n==VS_CAR==\n" + VS_CAR + "\n==FS_CAR==\n" + FS_CAR
+                + "\n==VS_MAIN==\n" + VS_MAIN + "\n==FS_MAIN==\n" + FS_MAIN + "\n";
+    }
 
     static int compile(String vs, String fs) {
         int v = GLES30.glCreateShader(GLES30.GL_VERTEX_SHADER);
@@ -338,7 +431,24 @@ public class Renderer implements GLSurfaceView.Renderer {
         progSky = compile(VS_SKY, FS_SKY);
         suInvVP = GLES30.glGetUniformLocation(progSky, "uInvVP");
         suSun = GLES30.glGetUniformLocation(progSky, "uSunDir");
+        suSky = GLES30.glGetUniformLocation(progSky, "uSky");
 
+        progTerr = compile(VS_TERR, FS_TERR);
+        tuProj = GLES30.glGetUniformLocation(progTerr, "uProj");
+        tuView = GLES30.glGetUniformLocation(progTerr, "uView");
+        tuSun = GLES30.glGetUniformLocation(progTerr, "uSun");
+        tuCam = GLES30.glGetUniformLocation(progTerr, "uCam");
+        tuFogC = GLES30.glGetUniformLocation(progTerr, "uFogC");
+        tuFogD = GLES30.glGetUniformLocation(progTerr, "uFogD");
+        tuMode = GLES30.glGetUniformLocation(progTerr, "uMode");
+        tuTA = GLES30.glGetUniformLocation(progTerr, "uTA");
+        tuTB = GLES30.glGetUniformLocation(progTerr, "uTB");
+        tuTC = GLES30.glGetUniformLocation(progTerr, "uTC");
+        tuTD = GLES30.glGetUniformLocation(progTerr, "uTD");
+        tuTE = GLES30.glGetUniformLocation(progTerr, "uTE");
+        tuTF = GLES30.glGetUniformLocation(progTerr, "uTF");
+
+        if (assets != null) loadWorldAssets();
         buildWorld();
         buildCars();
         buildSky();
@@ -351,6 +461,149 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, skidCapQuads * 6 * 9 * 4, skidBuf,
                 GLES30.GL_DYNAMIC_DRAW);
         GLES30.glGenBuffers(1, b, 0); dynVbo = b[0];
+    }
+
+    /** يُحمّل التضاريس الحقيقية والنُسخ الحقيقية من الأصول. */
+    void loadWorldAssets() {
+        texGroundA = loadTex("world/tex/ground_albedo.jpg", true);
+        texGroundN = loadTex("world/tex/ground_normal.jpg", false);
+        texRockA = loadTex("world/tex/rock_albedo.jpg", true);
+        texRockN = loadTex("world/tex/rock_normal.jpg", false);
+        texRoadA = loadTex("world/tex/road_albedo.jpg", true);
+        texRoadN = loadTex("world/tex/road_normal.jpg", false);
+        texSky = loadTex("world/tex/sky.jpg", true);
+
+        terrNear = Terrain.load(assets, "world/heightmap.bin", 56, 0f);
+        terrFar = Terrain.load(assets, "world/heightmap_far.bin", 80, -2.5f);
+        if (terrNear != null) { terrNear.drawDistance = 2200f; terrNear.build(); }
+        if (terrFar != null) { terrFar.drawDistance = 4200f; terrFar.build(); }
+
+        // ملف ارتفاع الطريق الحقيقي → فيزياء الحلبة
+        try {
+            java.io.InputStream in = assets.open("world/track_profile.bin");
+            byte[] d = AudioEngine.readAll(in);
+            in.close();
+            if (d.length > 12 && d[0] == 'A' && d[1] == 'T' && d[2] == 'P') {
+                java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(d).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                int nn = bb.getInt(4);
+                float st = bb.getFloat(8);
+                float[] prof = new float[nn];
+                for (int i = 0; i < nn; i++) prof[i] = bb.getFloat(12 + i * 4);
+                track.applyProfile(prof, st);
+                modelStatus += "طريق حقيقي: " + nn + " نقطة · ";
+            }
+        } catch (Throwable ignored) { }
+
+        buildRoadMesh();
+        modelStatus += (terrNear != null ? ("تضاريس " + terrNear.tris() + " مثلث · ") : "بلا تضاريس · ");
+    }
+
+    /** نسيج من الأصول (JPEG/PNG) عبر BitmapFactory — مع mipmaps وتكرار. */
+    int loadTex(String name, boolean srgb) {
+        try {
+            java.io.InputStream in = assets.open(name);
+            android.graphics.Bitmap bm = android.graphics.BitmapFactory.decodeStream(in);
+            in.close();
+            if (bm == null) return 0;
+            int[] id = new int[1];
+            GLES30.glGenTextures(1, id, 0);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, id[0]);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_REPEAT);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_REPEAT);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, 0x84FE, 8);
+            android.opengl.GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bm, 0);
+            GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D);
+            bm.recycle();
+            return id[0];
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /** سطح الأسفلت الحقيقي: شبكة مخطّطة بنسيج أسفلت حقيقي + خطوط مرسومة في النسيج. */
+    void buildRoadMesh() {
+        Core.Track t = track;
+        int n = t.N * 2;                       // نصف خطوة لتفادي القطع الزاوي
+        float[] v = new float[n * 2 * 9];
+        short[] idx = new short[n * 2 * 3];
+        float[] nrm = new float[3];
+        int vp = 0, ip = 0;
+        float arc = 0;
+        float half = t.half + 0.35f;
+        // ‏نقاط راستِرة (2 لكل خطوة) تُبنى من الحلبة
+        float[] segX = new float[n], segZ = new float[n], segY = new float[n],
+                segNX = new float[n], segNZ = new float[n], segV = new float[n];
+        for (int k = 0; k < n; k++) {
+            int i = k / 2;
+            float f = (k % 2 == 0) ? 0f : 0.5f;
+            int i0 = i, i1 = (i + 1) % t.N;
+            float x = t.PX[i0] + (t.PX[i1] - t.PX[i0]) * f;
+            float z = t.PZ[i0] + (t.PZ[i1] - t.PZ[i0]) * f;
+            float y = t.PY[i0] + (t.PY[i1] - t.PY[i0]) * f;
+            float nx = t.NX[i0] + (t.NX[i1] - t.NX[i0]) * f;
+            float nz = t.NZ[i0] + (t.NZ[i1] - t.NZ[i0]) * f;
+            float ln = (float) Math.sqrt(nx * nx + nz * nz);
+            if (ln > 1e-5f) { nx /= ln; nz /= ln; }
+            segX[k] = x; segZ[k] = z; segY[k] = y + 0.06f;
+            segNX[k] = nx; segNZ[k] = nz;
+            segV[k] = arc / 18f;
+            if (k % 2 == 1) arc += t.step;
+        }
+        for (int k = 0; k < n; k++) {
+            int k1 = (k + 1) % n;
+            for (int side = 0; side < 2; side++) {
+                float sg = side == 0 ? 1f : -1f;
+                // ‏العمودي من اتجاه المقطع
+                float tx = segX[k1] - segX[k], tz = segZ[k1] - segZ[k];
+                float tl = (float) Math.sqrt(tx * tx + tz * tz);
+                if (tl < 1e-5f) tl = 1;
+                tx /= tl; tz /= tl;
+                nrm[0] = 0; nrm[1] = 1; nrm[2] = 0;
+                v[vp] = segX[k] + segNX[k] * half * sg;
+                v[vp + 1] = segY[k];
+                v[vp + 2] = segZ[k] + segNZ[k] * half * sg;
+                v[vp + 3] = nrm[0]; v[vp + 4] = nrm[1]; v[vp + 5] = nrm[2];
+                v[vp + 6] = 1f;
+                v[vp + 7] = side == 0 ? 1f : 0f;
+                v[vp + 8] = segV[k];
+                vp += 9;
+            }
+        }
+        for (int k = 0; k < n; k++) {
+            int k1 = (k + 1) % n;
+            int a = k * 2, b = k * 2 + 1, c = k1 * 2, d = k1 * 2 + 1;
+            idx[ip++] = (short) a; idx[ip++] = (short) c; idx[ip++] = (short) b;
+            idx[ip++] = (short) b; idx[ip++] = (short) c; idx[ip++] = (short) d;
+        }
+        roadCount = ip;
+        int[] vaoBuf = new int[1];
+        GLES30.glGenVertexArrays(1, vaoBuf, 0);
+        roadVao = vaoBuf[0];
+        int[] buf = new int[2];
+        GLES30.glGenBuffers(2, buf, 0);
+        roadVbo = buf[0];
+        roadIbo = buf[1];
+        FloatBuffer fb = ByteBuffer.allocateDirect(vp * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+        fb.put(v, 0, vp).position(0);
+        GLES30.glBindVertexArray(roadVao);
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, roadVbo);
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, vp * 4, fb, GLES30.GL_STATIC_DRAW);
+        int stride = 9 * 4;
+        GLES30.glEnableVertexAttribArray(0);
+        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, stride, 0);
+        GLES30.glEnableVertexAttribArray(1);
+        GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, stride, 12);
+        GLES30.glEnableVertexAttribArray(2);
+        GLES30.glVertexAttribPointer(2, 1, GLES30.GL_FLOAT, false, stride, 24);
+        GLES30.glEnableVertexAttribArray(3);
+        GLES30.glVertexAttribPointer(3, 2, GLES30.GL_FLOAT, false, stride, 28);
+        ShortBuffer sb2 = ByteBuffer.allocateDirect(ip * 2).order(ByteOrder.nativeOrder()).asShortBuffer();
+        sb2.put(idx, 0, ip).position(0);
+        GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, roadIbo);
+        GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, ip * 2, sb2, GLES30.GL_STATIC_DRAW);
+        GLES30.glBindVertexArray(0);
     }
 
     @Override public void onSurfaceChanged(GL10 gl, int w, int h) {
@@ -373,200 +626,70 @@ public class Renderer implements GLSurfaceView.Renderer {
         worldVbo = upload(mb.data, mb.n);
     }
 
+    /** العالم: حواف مسننة + حواجز + بوابة البداية فقط (الأرض والأسفلت أصبحا حقيقيين). */
     public MeshBuilder buildWorldMesh() {
         MeshBuilder mb = new MeshBuilder();
         Core.Track t = track;
-        Random rnd = new Random(20260715L);
-
-        // ---- الأرض المحيطة: شرائط تتبع الحلبة (تضاريس متناسقة)
         float[] col = new float[3];
-        int STEP = 3;                       // كل 3 عينات ≈ 6 م
-        float[] laterals = {12f, 16f, 21f, 28f, 37f, 50f, 68f, 92f, 125f, 170f, 230f, 310f};
-        for (int i = 0; i < t.N; i += STEP) {
-            int j = (i + STEP) % t.N;
-            for (int sgn = -1; sgn <= 1; sgn += 2) {
-                for (int k = 0; k < laterals.length - 1; k++) {
-                    float l0 = laterals[k] * sgn, l1 = laterals[k + 1] * sgn;
-                    float y0 = t.PY[i], y1 = t.PY[j];
-                    float h0 = hillside(t, i, l0), h1 = hillside(t, j, l0);
-                    float h2 = hillside(t, i, l1), h3 = hillside(t, j, l1);
-                    float shade = 0.90f + 0.14f * (float) Math.sin(i * 0.31 + k * 1.7);
-                    float n = (float) Math.sin(i * 0.09 + k * 2.3) * 0.5f + 0.5f;
-                    float n2 = (float) Math.sin(i * 0.023 - k * 0.9) * 0.5f + 0.5f;
-                    float tt = Math.min(1f, Math.abs(l1) / 310f);
-                    float r = lerp(lerp(0.58f, 0.33f, Math.min(1f, tt * 3.2f)), 0.44f, Math.max(0f, tt - 0.55f) * 2.2f);
-                    float g = lerp(lerp(0.47f, 0.36f, Math.min(1f, tt * 3.2f)), 0.28f, Math.max(0f, tt - 0.55f) * 2.2f);
-                    float bl = lerp(lerp(0.29f, 0.20f, Math.min(1f, tt * 3.2f)), 0.21f, Math.max(0f, tt - 0.55f) * 2.2f);
-                    float nz = 0.86f + 0.22f * n * n2;
-                    col[0] = r * nz * shade; col[1] = g * nz * shade; col[2] = bl * nz * shade;
-                    float[] a = {t.PX[i] + t.NX[i] * l0, y0 + h0, t.PZ[i] + t.NZ[i] * l0};
-                    float[] b = {t.PX[j] + t.NX[j] * l0, y1 + h1, t.PZ[j] + t.NZ[j] * l0};
-                    float[] c = {t.PX[j] + t.NX[j] * l1, y1 + h3, t.PZ[j] + t.NZ[j] * l1};
-                    float[] d = {t.PX[i] + t.NX[i] * l1, y0 + h2, t.PZ[i] + t.NZ[i] * l1};
-                    mb.quad(a, b, c, d, col);
-                }
-            }
-        }
 
-        // ---- الأسفلت + الحواف + الخطوط
-        float hw = t.half, cb = t.curb, y = 0.02f;
+        // ---- حواف مسننة (أحمر/أبيض) على حافتي الأسفلت
+        float hw = t.half, cb = t.curb;
         for (int i = 0; i < t.N; i++) {
             int j = (i + 1) % t.N;
-            float y0 = t.PY[i] + y, y1 = t.PY[j] + y;
-            float sh = 0.92f + 0.08f * (float) Math.sin(i * 0.7f);
-            col[0] = 0.255f * sh; col[1] = 0.250f * sh; col[2] = 0.255f * sh;   // أسفلت
-            float[] aL = {t.PX[i] + t.NX[i] * hw, y0, t.PZ[i] + t.NZ[i] * hw};
-            float[] aR = {t.PX[i] - t.NX[i] * hw, y0, t.PZ[i] - t.NZ[i] * hw};
-            float[] bL = {t.PX[j] + t.NX[j] * hw, y1, t.PZ[j] + t.NZ[j] * hw};
-            float[] bR = {t.PX[j] - t.NX[j] * hw, y1, t.PZ[j] - t.NZ[j] * hw};
-            mb.quad(aL, bL, bR, aR, col);
-
-            // حواف مسننة (أحمر/أبيض)
             for (int sgn = -1; sgn <= 1; sgn += 2) {
                 float i0 = hw * sgn, i1 = (hw + cb) * sgn;
                 boolean red = (i / 4) % 2 == 0;
-                float[] cc = red ? new float[]{0.62f, 0.16f, 0.14f} : new float[]{0.86f, 0.85f, 0.82f};
-                float[] p0 = {t.PX[i] + t.NX[i] * i0, t.PY[i] + 0.05f, t.PZ[i] + t.NZ[i] * i0};
-                float[] p1 = {t.PX[j] + t.NX[j] * i0, t.PY[j] + 0.05f, t.PZ[j] + t.NZ[j] * i0};
-                float[] p2 = {t.PX[j] + t.NX[j] * i1, t.PY[j] + 0.04f, t.PZ[j] + t.NZ[j] * i1};
-                float[] p3 = {t.PX[i] + t.NX[i] * i1, t.PY[i] + 0.04f, t.PZ[i] + t.NZ[i] * i1};
+                float[] cc = red ? new float[]{0.52f, 0.13f, 0.11f} : new float[]{0.72f, 0.71f, 0.68f};
+                float[] p0 = {t.PX[i] + t.NX[i] * i0, t.PY[i] + 0.09f, t.PZ[i] + t.NZ[i] * i0};
+                float[] p1 = {t.PX[j] + t.NX[j] * i0, t.PY[j] + 0.09f, t.PZ[j] + t.NZ[j] * i0};
+                float[] p2 = {t.PX[j] + t.NX[j] * i1, t.PY[j] + 0.035f, t.PZ[j] + t.NZ[j] * i1};
+                float[] p3 = {t.PX[i] + t.NX[i] * i1, t.PY[i] + 0.035f, t.PZ[i] + t.NZ[i] * i1};
                 mb.quad(p0, p1, p2, p3, cc);
-            }
-            // خطوط بيضاء على الحافتين
-            if (true) {
-                for (int sgn = -1; sgn <= 1; sgn += 2) {
-                    float w = 0.22f;
-                    float i0 = (hw - w) * sgn, i1 = hw * sgn;
-                    float[] wc = {0.90f, 0.90f, 0.86f};
-                    float[] p0 = {t.PX[i] + t.NX[i] * i0, t.PY[i] + 0.035f, t.PZ[i] + t.NZ[i] * i0};
-                    float[] p1 = {t.PX[j] + t.NX[j] * i0, t.PY[j] + 0.035f, t.PZ[j] + t.NZ[j] * i0};
-                    float[] p2 = {t.PX[j] + t.NX[j] * i1, t.PY[j] + 0.035f, t.PZ[j] + t.NZ[j] * i1};
-                    float[] p3 = {t.PX[i] + t.NX[i] * i1, t.PY[i] + 0.035f, t.PZ[i] + t.NZ[i] * i1};
-                    mb.quad(p0, p1, p2, p3, wc);
-                }
-            }
-            // خط منتصف متقطع أصفر
-            if ((i / 6) % 2 == 0) {
-                float w = 0.16f;
-                float[] yc = {0.92f, 0.78f, 0.30f};
-                float[] p0 = {t.PX[i] + t.NX[i] * w, t.PY[i] + 0.035f, t.PZ[i] + t.NZ[i] * w};
-                float[] p1 = {t.PX[j] + t.NX[j] * w, t.PY[j] + 0.035f, t.PZ[j] + t.NZ[j] * w};
-                float[] p2 = {t.PX[j] - t.NX[j] * w, t.PY[j] + 0.035f, t.PZ[j] - t.NZ[j] * w};
-                float[] p3 = {t.PX[i] - t.NX[i] * w, t.PY[i] + 0.035f, t.PZ[i] - t.NZ[i] * w};
-                mb.quad(p0, p1, p2, p3, yc);
             }
         }
 
-        // ---- الحواجز
+        // ---- الحواجز المعدنية على الجانبين
         for (int i = 0; i < t.N; i += 2) {
             int j = (i + 2) % t.N;
             for (int sgn = -1; sgn <= 1; sgn += 2) {
                 float o = t.wall * sgn;
                 float yaw = (float) Math.atan2(t.TX[i], t.TZ[i]);
                 float[] cc = ((i / 10) % 2 == 0)
-                        ? new float[]{0.70f, 0.16f, 0.14f} : new float[]{0.82f, 0.82f, 0.80f};
+                        ? new float[]{0.62f, 0.14f, 0.12f} : new float[]{0.76f, 0.76f, 0.74f};
                 mb.boxRot(t.PX[i] + t.NX[i] * o, t.PY[i] + 0.42f, t.PZ[i] + t.NZ[i] * o,
                         t.step * 2.6f, 0.84f, 0.26f, yaw, cc);
                 mb.boxRot(t.PX[i] + t.NX[i] * o, t.PY[i] + 0.88f, t.PZ[i] + t.NZ[i] * o,
-                        t.step * 2.6f, 0.07f, 0.32f, yaw, new float[]{0.55f, 0.56f, 0.58f});
+                        t.step * 2.6f, 0.07f, 0.32f, yaw, new float[]{0.52f, 0.53f, 0.56f});
             }
         }
 
-        // ---- منصة البداية
+        // ---- بوابة البدء
         {
             int i = 0;
             float yaw = (float) Math.atan2(t.TX[i], t.TZ[i]);
             float px = t.PX[i], pz = t.PZ[i], py = t.PY[i];
-            float cs = (float) Math.cos(yaw), sn = (float) Math.sin(yaw);
             for (int sgn : new int[]{-1, 1}) {
                 float ox = t.NX[i] * 10.2f * sgn, oz = t.NZ[i] * 10.2f * sgn;
-                mb.boxRot(px + ox, py + 4.6f, pz + oz, 0.46f, 9.2f, 0.46f, yaw, new float[]{0.78f, 0.79f, 0.80f});
+                mb.boxRot(px + ox, py + 4.6f, pz + oz, 0.46f, 9.2f, 0.46f, yaw, new float[]{0.74f, 0.75f, 0.76f});
             }
-            // عارضة علوية + لافتة
-            mb.boxRot(px, py + 8.7f, pz, 20.8f, 0.55f, 0.55f, yaw, new float[]{0.78f, 0.79f, 0.80f});
-            mb.boxRot(px, py + 7.55f, pz, 13.0f, 1.55f, 0.22f, yaw, new float[]{0.06f, 0.08f, 0.12f});
+            mb.boxRot(px, py + 8.7f, pz, 20.8f, 0.55f, 0.55f, yaw, new float[]{0.74f, 0.75f, 0.76f});
+            mb.boxRot(px, py + 7.55f, pz, 13.0f, 1.55f, 0.22f, yaw, new float[]{0.05f, 0.07f, 0.10f});
             mb.boxRot(px, py + 7.62f, pz + 0.10f, 11.6f, 0.75f, 0.06f, yaw, new float[]{0.95f, 0.70f, 0.24f});
-            // خط بداية/نهاية مربّع
+            // خط بداية/نهاية مربّع (فوق الأسفلت الحقيقي)
             for (int k = 0; k < 16; k++) {
                 for (int row = 0; row < 2; row++) {
                     float l0 = -t.half + k * (2 * t.half / 16f), l1 = l0 + (2 * t.half / 16f);
-                    float a0 = l0, a1 = l1;
                     boolean white = ((k + row) % 2) == 0;
-                    float[] cc = white ? new float[]{0.95f, 0.95f, 0.93f} : new float[]{0.07f, 0.07f, 0.08f};
-                    float yy = t.PY[i] + 0.05f;
-                    float[] p0 = {px + t.NX[i] * a0 - t.TX[i] * 0.55f + t.TX[i] * row * 1.1f, yy, pz + t.NZ[i] * a0 - t.TZ[i] * 0.55f + t.TZ[i] * row * 1.1f};
-                    float[] p1 = {px + t.NX[i] * a1 - t.TX[i] * 0.55f + t.TX[i] * row * 1.1f, yy, pz + t.NZ[i] * a1 - t.TZ[i] * 0.55f + t.TZ[i] * row * 1.1f};
-                    float[] p2 = {px + t.NX[i] * a1 - t.TX[i] * 0.55f + t.TX[i] * (row + 1) * 1.1f, yy, pz + t.NZ[i] * a1 - t.TZ[i] * 0.55f + t.TZ[i] * (row + 1) * 1.1f};
-                    float[] p3 = {px + t.NX[i] * a0 - t.TX[i] * 0.55f + t.TX[i] * (row + 1) * 1.1f, yy, pz + t.NZ[i] * a0 - t.TZ[i] * 0.55f + t.TZ[i] * (row + 1) * 1.1f};
+                    float[] cc = white ? new float[]{0.90f, 0.90f, 0.88f} : new float[]{0.06f, 0.06f, 0.07f};
+                    float yy = t.PY[i] + 0.075f;
+                    float[] p0 = {px + t.NX[i] * l0 - t.TX[i] * 0.55f + t.TX[i] * row * 1.1f, yy, pz + t.NZ[i] * l0 - t.TZ[i] * 0.55f + t.TZ[i] * row * 1.1f};
+                    float[] p1 = {px + t.NX[i] * l1 - t.TX[i] * 0.55f + t.TX[i] * row * 1.1f, yy, pz + t.NZ[i] * l1 - t.TZ[i] * 0.55f + t.TZ[i] * row * 1.1f};
+                    float[] p2 = {px + t.NX[i] * l1 - t.TX[i] * 0.55f + t.TX[i] * (row + 1) * 1.1f, yy, pz + t.NZ[i] * l1 - t.TZ[i] * 0.55f + t.TZ[i] * (row + 1) * 1.1f};
+                    float[] p3 = {px + t.NX[i] * l0 - t.TX[i] * 0.55f + t.TX[i] * (row + 1) * 1.1f, yy, pz + t.NZ[i] * l0 - t.TZ[i] * 0.55f + t.TZ[i] * (row + 1) * 1.1f};
                     mb.quad(p0, p1, p2, p3, cc);
                 }
             }
         }
-
-        // ---- أشجار وصخور على الجانبين
-        for (int i = 0; i < t.N; i += 7) {
-            for (int sgn = -1; sgn <= 1; sgn += 2) {
-                if (rnd.nextFloat() < 0.45f) continue;
-                float off = (16f + rnd.nextFloat() * 120f) * sgn;
-                float px = t.PX[i] + t.NX[i] * off, pz = t.PZ[i] + t.NZ[i] * off;
-                float py = t.PY[i] + hillside(t, i, off);
-                float h = 3.5f + rnd.nextFloat() * 5.5f;
-                if (rnd.nextFloat() < 0.7f) {
-                    // شجرة
-                    mb.cylinder(px, py, pz, 0.16f, h * 0.45f, 3, new float[]{0.24f, 0.16f, 0.10f}, 1);
-                    float gr = 0.85f + rnd.nextFloat() * 0.3f;
-                    for (int k = 0; k < 3; k++) {
-                        float rr = (1.9f - k * 0.45f) * gr;
-                        float yy = py + h * 0.35f + k * h * 0.22f;
-                        mb.boxRot(px, yy, pz, rr, h * 0.30f, rr, rnd.nextFloat() * 3f,
-                                new float[]{0.14f * gr, 0.30f * gr, 0.12f * gr});
-                    }
-                } else {
-                    // صخرة
-                    float s = 2.2f + rnd.nextFloat() * 4.5f;
-                    mb.boxRot(px, py + s * 0.3f, pz, s, s * 0.75f, s * 0.85f, rnd.nextFloat() * 3f,
-                            new float[]{0.42f, 0.30f, 0.22f});
-                }
-            }
-        }
-
-        // ---- مدرجات على المقاطع المستقيمة
-        for (int i = 0; i < t.N; i += 260) {
-            int sgn = (i / 260) % 2 == 0 ? 1 : -1;
-            float off = (46f) * sgn;
-            float px = t.PX[i] + t.NX[i] * off, pz = t.PZ[i] + t.NZ[i] * off;
-            float yaw = (float) Math.atan2(t.TX[i], t.TZ[i]);
-            float gy = t.PY[i] + hillside(t, i, off);
-            mb.boxRot(px, gy + 2.6f, pz, 16f, 5.2f, 26f, yaw, new float[]{0.34f, 0.35f, 0.40f});
-            mb.boxRot(px, gy + 5.6f, pz, 17f, 0.6f, 27f, yaw, new float[]{0.62f, 0.20f, 0.18f});
-            for (int k = 0; k < 5; k++)
-                mb.boxRot(px + t.NX[i] * off * 0.06f, gy + 0.6f + k * 1.05f, pz + t.NZ[i] * off * 0.06f,
-                        15f, 0.32f, 24f, yaw, new float[]{0.44f + 0.03f * k, 0.45f + 0.03f * k, 0.48f + 0.03f * k});
-        }
-
-        // ---- أرضية بعيدة (تمنع انقطاع الأفق)
-        {
-            float[] radii = {310f, 620f, 1100f, 1800f, 2700f};
-            int segs = 72;
-            for (int a = 0; a < segs; a++) {
-                double a0 = Math.PI * 2 * a / segs, a1 = Math.PI * 2 * (a + 1) / segs;
-                for (int k = 0; k < radii.length - 1; k++) {
-                    float r0 = radii[k], r1 = radii[k + 1];
-                    float t0 = k / (float) radii.length, t1 = (k + 1) / (float) radii.length;
-                    float c0 = 0.52f - 0.20f * t0, c1 = 0.52f - 0.20f * t1;
-                    float[] cc = {c0, c0 * 0.80f, c0 * 0.58f};
-                    float y0 = -9f + (k == 0 ? 6f : 0f) - t0 * 3f;
-                    float y1 = -9f - t1 * 3f;
-                    float x0 = (float) Math.cos(a0) * r0, z0 = (float) Math.sin(a0) * r0;
-                    float x1 = (float) Math.cos(a1) * r0, z1 = (float) Math.sin(a1) * r0;
-                    float x0b = (float) Math.cos(a0) * r1, z0b = (float) Math.sin(a0) * r1;
-                    float x1b = (float) Math.cos(a1) * r1, z1b = (float) Math.sin(a1) * r1;
-                    mb.quad(new float[]{x0, y0, z0}, new float[]{x0b, y1, z0b},
-                            new float[]{x1b, y1, z1b}, new float[]{x1, y0, z1}, cc);
-                }
-            }
-        }
-
         return mb;
     }
 
@@ -777,7 +900,7 @@ public class Renderer implements GLSurfaceView.Renderer {
         Matrix.setLookAtM(view, 0, cam[0], cam[1], cam[2], target[0], target[1], target[2], 0, 1, 0);
         Matrix.perspectiveM(proj, 0, fov, (float) wpx / Math.max(1, hpx), 0.25f, 4200f);
 
-        // السماء
+        // السماء (HDRI حقيقية من جبال الألب)
         GLES30.glDisable(GLES30.GL_DEPTH_TEST);
         GLES30.glDepthMask(false);
         GLES30.glUseProgram(progSky);
@@ -785,11 +908,19 @@ public class Renderer implements GLSurfaceView.Renderer {
         invertM(tmp, invVP);
         GLES30.glUniformMatrix4fv(suInvVP, 1, false, invVP, 0);
         GLES30.glUniform3f(suSun, SUN[0], SUN[1], SUN[2]);
+        if (texSky != 0) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texSky);
+            GLES30.glUniform1i(suSky, 0);
+        }
         GLES30.glBindVertexArray(skyVao);
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
         GLES30.glBindVertexArray(0);
         GLES30.glEnable(GLES30.GL_DEPTH_TEST);
         GLES30.glDepthMask(true);
+
+        // ---- التضاريس الحقيقية + الأسفلت الحقيقي
+        drawTerrain(cam);
 
         GLES30.glUseProgram(progMain);
         GLES30.glUniformMatrix4fv(uProj, 1, false, proj, 0);
@@ -798,14 +929,6 @@ public class Renderer implements GLSurfaceView.Renderer {
         GLES30.glUniform3f(uCam, cam[0], cam[1], cam[2]);
         GLES30.glUniform3f(uFogC, FOG[0], FOG[1], FOG[2]);
         GLES30.glUniform1f(uFogD, FOGDENS);
-
-        // جبال بعيدة
-        Matrix.setIdentityM(model, 0);
-        GLES30.glUniformMatrix4fv(uModel, 1, false, model, 0);
-        GLES30.glUniform1f(uUnlit, 1f);
-        GLES30.glUniform1f(uSpec, 0f);
-        bindMesh(farVbo);
-        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, farCount);
 
         // العالم
         GLES30.glUniform1f(uUnlit, 0f);
@@ -817,6 +940,48 @@ public class Renderer implements GLSurfaceView.Renderer {
         drawSkids();
         // ظلال + دخان + سيارات
         drawCarsAndFx();
+    }
+
+    /** يرسم التضاريس الحقيقية (قريبة + بعيدة) ثم سطح الأسفلت الحقيقي. */
+    void drawTerrain(float[] cam) {
+        if (progTerr == 0) return;
+        GLES30.glUseProgram(progTerr);
+        GLES30.glUniformMatrix4fv(tuProj, 1, false, proj, 0);
+        GLES30.glUniformMatrix4fv(tuView, 1, false, view, 0);
+        GLES30.glUniform3f(tuSun, SUN[0], SUN[1], SUN[2]);
+        GLES30.glUniform3f(tuCam, cam[0], cam[1], cam[2]);
+        GLES30.glUniform3f(tuFogC, FOG[0], FOG[1], FOG[2]);
+        GLES30.glUniform1f(tuFogD, FOGDENS);
+        bindTerrTex();
+        float dirX = Math.abs(game.camTarget[0] - cam[0]) + Math.abs(game.camTarget[2] - cam[2]);
+        float ddx = 0, ddz = 0;
+        if (dirX > 1e-4f) {
+            ddx = (game.camTarget[0] - cam[0]);
+            ddz = (game.camTarget[2] - cam[2]);
+            float l = (float) Math.sqrt(ddx * ddx + ddz * ddz);
+            ddx /= l; ddz /= l;
+        }
+        // التضاريس
+        GLES30.glUniform1f(tuMode, 0f);
+        if (terrFar != null) terrFar.draw(cam[0], cam[2], ddx, ddz);
+        if (terrNear != null) terrNear.draw(cam[0], cam[2], ddx, ddz);
+        // الأسفلت
+        if (roadVao != 0) {
+            GLES30.glUniform1f(tuMode, 1f);
+            GLES30.glBindVertexArray(roadVao);
+            GLES30.glDrawElements(GLES30.GL_TRIANGLES, roadCount, GLES30.GL_UNSIGNED_SHORT, 0);
+            GLES30.glBindVertexArray(0);
+        }
+    }
+
+    void bindTerrTex() {
+        int[] ids = {texGroundA, texGroundN, texRockA, texRockN, texRoadA, texRoadN};
+        int[] loc = {tuTA, tuTB, tuTC, tuTD, tuTE, tuTF};
+        for (int i = 0; i < 6; i++) {
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + i);
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ids[i]);
+            GLES30.glUniform1i(loc[i], i);
+        }
     }
 
     /* ---- آثار الإطارات ---- */
